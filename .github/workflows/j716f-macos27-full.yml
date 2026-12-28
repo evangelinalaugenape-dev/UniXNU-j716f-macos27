@@ -1,0 +1,289 @@
+name: J716F macOS 27.3 Full Cloud Build (SW-PAC)
+
+# End-to-end GitHub Actions macOS runner pipeline for Lenovo Xiaoxin Pad Pro 2021
+# (TB-J716F, Snapdragon 870 / SM8250-AC) targeting macOS 27.3 (26C5035r, Mac17,11).
+#
+# Stages:
+#   - kernel-prelink:        Builds full prelinked arm64e SW-PAC kernel.macho (no secrets/DTB needed).
+#   - payload-and-bootimg:   Also builds uefi-j716f firmware, macOS Data seed (skip-setup + auto-login),
+#                            boot_shims + owner trust bundle, payload.img, and (if dtb_release_tag is set)
+#                            UNXNFAT1-compressed boot.img verified <= 96 MiB (100,663,296 B).
+#   - full-with-tier1-rootfs: Also runs Tier 1 SW-PAC static rewriter verification on extracted IPSW
+#                            system binaries and checks userdata dry-run capacity against 108.26 GiB UFS.
+#
+# Run payload/bootimg builds only in a private/personal fork when UNIXNU_UNIQUE_CHIP_ID is set.
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Build stage to execute"
+        required: true
+        default: "kernel-prelink"
+        type: choice
+        options:
+          - kernel-prelink
+          - payload-and-bootimg
+          - full-with-tier1-rootfs
+      runner:
+        description: "GitHub macOS runner (macos-15-intel avoids arm64 queue; macos-26 recommended for full stage)"
+        required: true
+        default: "macos-26"
+        type: choice
+        options:
+          - macos-26
+          - macos-15-intel
+          - macos-15
+      data_gib:
+        description: "macOS persistent Data logical volume size in GiB (max ~75 GiB on 128 GB UFS)"
+        required: false
+        default: "64"
+        type: string
+      admin_user:
+        description: "Initial local macOS administrator short username"
+        required: false
+        default: "unixnu"
+        type: string
+      dtb_release_tag:
+        description: "Optional private Release tag in this repo containing j716f-stock-base00-overlay01-normalized.dtb"
+        required: false
+        default: ""
+        type: string
+      extra_boot_args:
+        description: "Optional space-separated extra --kernel-arg entries (e.g. 'exec-log=1')"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: j716f-macos27-full-${{ github.ref }}-${{ inputs.stage }}
+  cancel-in-progress: true
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  UNIXNU_IPSW_JOBS: 16
+
+jobs:
+  build-macos27:
+    name: Build TB-J716F macOS 27.3 (${{ inputs.stage }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 360
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      STAGE: ${{ inputs.stage }}
+      DATA_GIB: ${{ inputs.data_gib }}
+      ADMIN_USER: ${{ inputs.admin_user }}
+      DTB_RELEASE_TAG: ${{ inputs.dtb_release_tag }}
+      EXTRA_BOOT_ARGS: ${{ inputs.extra_boot_args }}
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+      UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+    steps:
+      - name: Checkout UniXNU-j716f device repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: device
+          persist-credentials: false
+
+      - name: Checkout upstream UniXNU (with submodules)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: UniXNU/UniXNU
+          ref: main
+          path: unixnu
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Checkout companion uefi-j716f firmware
+        if: ${{ inputs.stage != 'kernel-prelink' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Denis0x00/uefi-j716f
+          ref: main
+          path: uefi-j716f
+          submodules: false
+          persist-credentials: false
+
+      - name: Initialize required uefi-j716f Mu submodules
+        if: ${{ inputs.stage != 'kernel-prelink' }}
+        run: |
+          git -C uefi-j716f submodule update --init --depth 1 Common/Mu Common/Mu_OEM_Sample
+
+      - name: Select Xcode 26 and install host tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Host: $(sw_vers -productVersion) $(uname -m)"
+          xcode=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            xcode="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            latest="$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "$latest" ] && [ -d "$latest/Contents/Developer" ]; then
+              xcode="$latest/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              xcode="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$xcode" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$xcode" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode" xcodebuild -version
+          DEVELOPER_DIR="$xcode" xcrun --sdk iphoneos --show-sdk-version
+          DEVELOPER_DIR="$xcode" xcrun --sdk macosx --show-sdk-version || true
+
+          brew install llvm lld cmake ninja mtools dtc
+          if ! command -v unifdef >/dev/null 2>&1; then
+            brew install unifdef
+            echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          fi
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Run offline 27 ABI & Tier 1 SW-PAC self-tests
+        run: |
+          set -euo pipefail
+          python3 device/scripts/build-j716f-display-keystore-27.py --self-test --unixnu unixnu
+          python3 device/scripts/test-rewrite-arm64e-pac.py
+          python3 device/scripts/test-prepare-arm64e-rootfs.py
+
+      - name: Configure macOS 27.3 profile and fetch upstream sources + IPSW components
+        working-directory: unixnu
+        run: |
+          set -euo pipefail
+          DEVICE="$GITHUB_WORKSPACE/device"
+          ./unixnu defconfig j716f_macos27_defconfig -D "$DEVICE" --os macos-27
+          ./unixnu status --json -D "$DEVICE" --os macos-27 | tee "$RUNNER_TEMP/status-macos27.json"
+          ./unixnu fetch -D "$DEVICE" --os macos-27
+          ./unixnu ipsw info -D "$DEVICE" --os macos-27
+          ./unixnu ipsw fetch -D "$DEVICE" --os macos-27
+          ./unixnu tree -D "$DEVICE" --os macos-27
+
+      - name: Build macOS 27.3 SW-PAC kernel with full Mac17,11 prelink
+        working-directory: unixnu
+        run: |
+          set -euo pipefail
+          DEVICE="$GITHUB_WORKSPACE/device"
+          ./unixnu build kernel -D "$DEVICE" --os macos-27
+          python3 - <<'PY'
+          import json
+          import struct
+          from pathlib import Path
+
+          kernel = Path("out/j716f/macos-27.3-26C5035r/j716f_macos27/kernel/kernel.macho")
+          assert kernel.is_file(), f"missing prelinked kernel: {kernel}"
+          data = kernel.read_bytes()
+          magic, cputype, _, filetype = struct.unpack_from("<IIII", data)
+          assert magic == 0xFEEDFACF, f"unexpected Mach-O magic: {magic:#x}"
+          assert cputype == 0x0100000C, f"unexpected cputype: {cputype:#x}"
+          record = json.loads(kernel.with_suffix(".json").read_text())
+          assert not record.get("prelink_skipped"), f"expected full prelink, got: {record}"
+          print(
+              f"PASS: prelinked macOS 27.3 kernel.macho ({len(data)} B, "
+              f"filetype={filetype}, sha256={record.get('candidate_sha256')})"
+          )
+          PY
+
+      - name: Build uefi-j716f firmware (package + firmware)
+        if: ${{ inputs.stage != 'kernel-prelink' }}
+        working-directory: unixnu
+        run: |
+          set -euo pipefail
+          DEVICE="$GITHUB_WORKSPACE/device"
+          UEFI="$GITHUB_WORKSPACE/uefi-j716f"
+          ./unixnu build package -D "$DEVICE" --os macos-27
+          ./unixnu build firmware -D "$DEVICE" --os macos-27 --uefi "$UEFI"
+
+      - name: Build macOS 27.3 Data seed, runtime boot_shims, and payload.img
+        if: ${{ inputs.stage != 'kernel-prelink' }}
+        working-directory: unixnu
+        run: |
+          set -euo pipefail
+          DEVICE="$GITHUB_WORKSPACE/device"
+          SEED_ID="${UNIXNU_UNIQUE_CHIP_ID:-}"
+          if ! [[ "$SEED_ID" =~ ^[0-9a-fA-F]{8,16}$ ]]; then
+            echo "::warning::UNIXNU_UNIQUE_CHIP_ID not set; using placeholder 0123456789abcdef (NOT for production hardware)."
+            SEED_ID="0123456789abcdef"
+          fi
+          export UNIXNU_UNIQUE_CHIP_ID="$SEED_ID"
+          export UNIXNU_DATA_GIB="$DATA_GIB"
+          export UNIXNU_LAB_USER="$ADMIN_USER"
+          export UNIXNU_LAB_PASSWORD="${UNIXNU_LAB_PASSWORD:-password}"
+
+          EXTRA_ARGS=()
+          if [ -n "$EXTRA_BOOT_ARGS" ]; then
+            for tok in $EXTRA_BOOT_ARGS; do
+              EXTRA_ARGS+=("--kernel-arg=$tok")
+            done
+          fi
+
+          # First-install seed + runtime boot_shims/owner-trust + rebind Data UUID into kernel & build payload.
+          ./unixnu build kernel payload -D "$DEVICE" --os macos-27 --init-data "${EXTRA_ARGS[@]}"
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          payload = Path("out/j716f/macos-27.3-26C5035r/j716f_macos27/payload/payload.img")
+          assert payload.is_file(), f"missing {payload}"
+          print(f"PASS: macOS 27.3 payload.img ({payload.stat().st_size} B / {payload.stat().st_size >> 20} MiB)")
+          PY
+
+      - name: Optionally fetch stock DTB and assemble UNXNFAT1 boot.img (<= 96 MiB check)
+        if: ${{ inputs.stage != 'kernel-prelink' && inputs.dtb_release_tag != '' }}
+        working-directory: unixnu
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          DEVICE="$GITHUB_WORKSPACE/device"
+          UEFI="$GITHUB_WORKSPACE/uefi-j716f"
+          DTB_DIR="$RUNNER_TEMP/dtb"
+          mkdir -p "$DTB_DIR"
+          gh release download "$DTB_RELEASE_TAG" \
+            -R "${{ github.repository }}" \
+            -p "j716f-stock-base00-overlay01-normalized.dtb" \
+            -D "$DTB_DIR" \
+            --clobber
+          DTB_PATH="$DTB_DIR/j716f-stock-base00-overlay01-normalized.dtb"
+          ./unixnu bootimg -D "$DEVICE" --os macos-27 --uefi "$UEFI" --dtb "$DTB_PATH"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          bootimg = Path("out/j716f/macos-27.3-26C5035r/j716f_macos27/boot/boot.img")
+          assert bootimg.is_file(), f"missing {bootimg}"
+          size = bootimg.stat().st_size
+          limit = 100663296
+          print(f"boot.img size: {size} B ({size / (1024 * 1024):.2f} MiB) vs TB-J716F 96 MiB limit ({limit} B)")
+          assert size <= limit, f"boot.img exceeds 96 MiB boot_a/boot_b limit by {size - limit} bytes"
+          PY
+
+      - name: Verify userdata capacity dry-run (108.26 GiB UFS budget)
+        if: ${{ inputs.stage == 'full-with-tier1-rootfs' }}
+        working-directory: unixnu
+        run: |
+          set -euo pipefail
+          DEVICE="$GITHUB_WORKSPACE/device"
+          ./unixnu build userdata -D "$DEVICE" --os macos-27 --dry-run
+
+      - name: Upload macOS 27.3 build artifacts and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: j716f-macos27-${{ inputs.stage }}
+          if-no-files-found: warn
+          retention-days: 7
+          path: |
+            unixnu/out/j716f/macos-27.3-26C5035r/j716f_macos27/kernel/kernel.macho
+            unixnu/out/j716f/macos-27.3-26C5035r/j716f_macos27/kernel/kernel.json
+            unixnu/out/j716f/macos-27.3-26C5035r/j716f_macos27/runtime/data.dbr
+            unixnu/out/j716f/macos-27.3-26C5035r/j716f_macos27/runtime/generated.json
+            unixnu/out/j716f/macos-27.3-26C5035r/j716f_macos27/payload/payload.img
+            unixnu/out/j716f/macos-27.3-26C5035r/j716f_macos27/payload/payload.json
+            unixnu/out/j716f/macos-27.3-26C5035r/j716f_macos27/boot/boot.img
+            unixnu/out/j716f/macos-27.3-26C5035r/j716f_macos27/boot/boot.json
+            unixnu/out/j716f/macos-27.3-26C5035r/j716f_macos27/tree/build/native-legacy-display/build-report.json
+            unixnu/out/j716f/macos-27.3-26C5035r/j716f_macos27/logs/*.log

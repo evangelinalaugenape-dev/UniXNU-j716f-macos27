@@ -11,6 +11,10 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOUserClient.h>
 #include <kern/clock.h>
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+#include <kern/thread.h>
+#include <libkern/OSKextLib.h>
+#endif
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSDictionary.h>
@@ -33,6 +37,10 @@ extern "C" bool native_gop_gpu_offer(IOService *presenter, void *display,
                                      uint32_t width, uint32_t height, uint32_t format);
 extern "C" void native_gop_presenter_set_source(IOService *presenter, IOService *nub);
 extern "C" void j716f_keystore_probe(void);
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+extern "C" void j716f_software_aes_probe(void);
+#endif
+#if !(defined(J716F_DISPLAY_27_MINIMAL) && J716F_DISPLAY_27_MINIMAL)
 extern "C" void j716f_hid_input_probe(void);
 extern "C" void j716f_usb_debug_probe(void);
 extern "C" void j716f_native_usb_probe(void) __attribute__((weak_import));
@@ -49,6 +57,7 @@ extern "C" void j716f_dpu_probe(void);
 extern "C" void j716f_wcn_probe(void);
 extern "C" void j716f_audio_probe(void) __attribute__((weak_import));
 extern "C" void j716f_slpi_probe(void) __attribute__((weak_import));
+#endif
 
 namespace {
 IOService *g_pending_display = nullptr;
@@ -325,10 +334,42 @@ void native_legacy_display_probe(void) {
   j716f_legacy_stage = 8;
 }
 
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+static void j716fAttachAppleDisplayObject(void *context, wait_result_t) {
+  IOService *parent = static_cast<IOService *>(context);
+  const OSReturn loaded = OSKextLoadKextWithIdentifier("com.apple.iokit.IOGraphicsFamily");
+  OSObject *object = (loaded == kOSReturnSuccess || loaded == kOSKextReturnStartStopError)
+                         ? OSMetaClass::allocClassWithName("AppleDisplay")
+                         : nullptr;
+  IOService *iodisp = OSDynamicCast(IOService, object);
+  OSData *edid = OSDynamicCast(OSData, parent->getProperty("NativeDisplayEDID"));
+  bool attached = false;
+  if (iodisp && edid && edid->getLength() >= 12 && iodisp->init()) {
+    const uint8_t *bytes = static_cast<const uint8_t *>(edid->getBytesNoCopy());
+    iodisp->setProperty("IODisplayEDID", edid);
+    iodisp->setProperty("DisplayVendorID",
+                        static_cast<unsigned long long>((bytes[8] << 8) | bytes[9]), 32);
+    iodisp->setProperty("DisplayProductID",
+                        static_cast<unsigned long long>(bytes[10] | (bytes[11] << 8)), 32);
+    iodisp->setName("NativeDisplay");
+    attached = iodisp->attach(parent);
+  }
+  IOLog("[J716F fb] AppleDisplay (IODisplay) %s (kext=%d)\n",
+        attached ? "attached" : "not attached", static_cast<int>(loaded));
+  OSSafeReleaseNULL(object);
+  parent->release();
+  thread_terminate(current_thread());
+}
+#endif
+
 void native_legacy_display_late_probe(void) {
-  // Always publish AppleKeyStore, USB debug, input, and power probes when enabled by boot-args.
+  // Always publish SoftwareAES (macOS 27), AppleKeyStore, and board probes when enabled.
   // Run j716f_usb_debug_probe() BEFORE j716f_touch_probe() so synchronous RPMh TCS 0 votes never race.
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+  j716f_software_aes_probe();
+#endif
   j716f_keystore_probe();
+#if !(defined(J716F_DISPLAY_27_MINIMAL) && J716F_DISPLAY_27_MINIMAL)
   j716f_hid_input_probe();
   j716f_usb_debug_probe();
   if (&j716f_native_usb_probe) j716f_native_usb_probe();
@@ -345,6 +386,7 @@ void native_legacy_display_late_probe(void) {
   j716f_wcn_probe();
   if (&j716f_audio_probe) j716f_audio_probe();
   if (&j716f_slpi_probe) j716f_slpi_probe();
+#endif
 
   IOService *display = g_pending_display;
   if (!display) return;
@@ -378,7 +420,11 @@ void native_legacy_display_late_probe(void) {
     j716f_legacy_video_bytes = video.v_rowBytes * video.v_height;
     j716f_legacy_stage = 4;
 
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+    IOPlatformDevice *nub = new IOPlatformDevice;
+#else
     IOService *nub = new IOService;
+#endif
     bool nub_attached = false;
     bool nub_started = false;
     bool attached = false;
@@ -395,6 +441,17 @@ void native_legacy_display_late_probe(void) {
       ranges->setObject(memory);
       nub->setDeviceMemory(ranges);
       nub->setName("NativeGOPFramebuffer");
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+      // Physical pixel density of Lenovo TB-J716F 11.5-inch 2560x1600 OLED panel (~263 PPI)
+      // so NativeLegacyDisplay::getDotPitch() reports accurate physical dimensions in mm.
+      {
+        const uint32_t dots_per_inch = 263;
+        if (OSData *pitch = OSData::withBytes(&dots_per_inch, sizeof(dots_per_inch))) {
+          nub->setProperty("dot-pitch", pitch);
+          pitch->release();
+        }
+      }
+#endif
       nub_attached = nub->attach(parent);
       if (nub_attached) nub_started = nub->start(parent);
 
@@ -441,6 +498,26 @@ void native_legacy_display_late_probe(void) {
             g_active_display = display;
             g_active_nub = nub;
             j716f_legacy_stage = 10;
+#if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+            {
+              unsigned char *base = reinterpret_cast<unsigned char *>(display);
+              uint32_t req = *reinterpret_cast<volatile uint32_t *>(base + 8652);
+              uint32_t pow = *reinterpret_cast<volatile uint32_t *>(base + 8656);
+              if (!req) *reinterpret_cast<volatile uint32_t *>(base + 8652) = 1;
+              if (!pow) *reinterpret_cast<volatile uint32_t *>(base + 8656) = 1;
+              __asm__ volatile("dsb ishst" ::: "memory");
+              IOLog("[J716F fb] macOS 27 power state req=%u->1 pow=%u (26C5035r +8652/+8656)\n",
+                    req, pow);
+            }
+            display->retain();
+            thread_t disp_thread = nullptr;
+            if (kernel_thread_start(j716fAttachAppleDisplayObject, display, &disp_thread) ==
+                KERN_SUCCESS) {
+              thread_deallocate(disp_thread);
+            } else {
+              display->release();
+            }
+#endif
             finishUnitScalePolicy(true);
             unsigned fb_gpu = 0;
             if (PE_parse_boot_argn("fb-gpu", &fb_gpu, sizeof(fb_gpu)) && fb_gpu == 1) {
@@ -498,6 +575,7 @@ void native_legacy_display_late_probe(void) {
   j716f_legacy_stage = 8;
 }
 
+#if !(defined(J716F_DISPLAY_27_MINIMAL) && J716F_DISPLAY_27_MINIMAL)
 // Weak fallback stubs for optional GPU/DPU/trace weak_import hooks referenced
 // by unmodified NativeLegacyDisplay.cpp when Adreno/DPU direct scanout is absent.
 __attribute__((weak)) bool native_adreno_fences(uint32_t *, uint32_t *) { return false; }
@@ -510,4 +588,5 @@ __attribute__((weak)) uint32_t native_ufs_dpu_map(unsigned, const uint64_t *, un
 __attribute__((weak)) volatile uint32_t native_ufs_dpu_state = 0;
 __attribute__((weak)) int native_gpu_trace_enabled(void) { return 0; }
 __attribute__((weak)) void native_gpu_trace_record(uint32_t, uint32_t, const uint64_t *, uint32_t) {}
+#endif
 }

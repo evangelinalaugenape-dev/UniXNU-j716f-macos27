@@ -91,6 +91,7 @@ jobs:
               ast.parse(py.read_text(encoding='utf-8'), filename=str(py))
           print('Python syntax checks passed')
           PY
+          python3 device/scripts/build-j716f-display-keystore-27.py --self-test --unixnu unixnu
           python3 device/scripts/test-rewrite-arm64e-pac.py
           python3 device/scripts/test-prepare-arm64e-rootfs.py
           PYTHONPATH="$PWD/device/scripts/ci" python3 -m unittest discover -s device/scripts/ci -p 'test_*.py' -v
@@ -217,9 +218,14 @@ jobs:
           assert modules[("refer", "libpthread")]["pin"] == "1f4f5265b319111142f1bf3a27d4484ef5a98314"
           board = status["board"]
           assert board["os"]["xnu_version"] == "12377.121.6"
-          assert board["components"]["include"] == [
-              "ArmDTPlatform", "ArmCpu", "RamBlock", "XnuPrelink"
+          is_macos = series == "macos27-series"
+          expected_components = [
+              "ArmDTPlatform", "ArmCpu", "RamBlock", "GopFramebuffer",
+              "AppleKeyStoreState", "XnuPrelink", "DarwinBoot",
           ]
+          if is_macos:
+              expected_components.insert(5, "SoftwareAES")
+          assert board["components"]["include"] == expected_components, board["components"]["include"]
           kernel = board["kernel"]
           assert kernel["patch_series"] == [
               "arch:patches/xnu/series",
@@ -236,8 +242,16 @@ jobs:
               "build-libpthread-kernel.py",
               "build-j716f-swpac.py",
               "build-j716f-storage-active.py",
+              "build-j716f-display-keystore-27.py",
           ]
-          assert kernel["embedded_components"] == {"RamBlock": "build-j716f-storage-active.py"}
+          expected_embedded = {
+              "RamBlock": "build-j716f-storage-active.py",
+              "GopFramebuffer": "build-j716f-display-keystore-27.py",
+              "AppleKeyStoreState": "build-j716f-display-keystore-27.py",
+          }
+          if is_macos:
+              expected_embedded["SoftwareAES"] = "build-j716f-display-keystore-27.py"
+          assert kernel["embedded_components"] == expected_embedded
           prelink = kernel["prelink"]
           assert prelink["kernel"] == (
               "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/"
@@ -253,7 +267,7 @@ jobs:
               "CONFIG_XNU_SOURCE_PTHREAD=y",
               'CONFIG_XNU_CRYPTO_BOOTSTRAP="source"',
               "CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y",
-              "CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n",
+              "CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y",
               "CONFIG_XNU_SOURCE_STORAGE=y",
               "CONFIG_XNU_NATIVE_RAM_BLOCK=y",
               "CONFIG_XNU_OWNER_ROOT_AUDIT=y",
@@ -265,6 +279,14 @@ jobs:
               "CONFIG_XNU_OWNER_DATA_MOUNT=y",
           ):
               assert line in config, f"missing {line}"
+          if is_macos:
+              macos_cmdline = " ".join(board["payload"]["kernel_args"])
+              assert len(macos_cmdline) < 1000, f"macos-27 kernel_args too long: {len(macos_cmdline)}"
+              assert "timebase-hz=24000000" in board["payload"]["kernel_args"]
+              assert "armcpu-spi-ipi=1" not in board["payload"]["kernel_args"]
+              assert board["payload"]["adt"]["chip_id"] == "6050"
+              assert board["payload"]["runtime"]["target"] == "macos27"
+              assert board["payload"]["runtime"]["build"] == "26C5035r"
           assert "CONFIG_XNU_ARM64_16K_PAGES=y" not in config
           patch_names = [Path(path).name for path in status["patch_order"]]
           for required in (

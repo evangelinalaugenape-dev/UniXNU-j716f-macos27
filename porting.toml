@@ -100,6 +100,7 @@ findings = [
   "Started the full 27 port (iPadOS 27.0.1 24A446 + macOS 27.3 26C5035r) without changing the default iPadOS 17 board: ported the SW-PAC Tier 2/3 sources (package/swpac/PipaSwPac.cpp, PipaSwPacPatcher.cpp, SwPacBoard.h, SwPacPatcherBoard.h, J716fSwPacSupport.cpp) from UniXNU-pipa-macos27, added scripts/build-j716f-swpac.py using the current XNU IOKit compile record, added the 19-file patches/xnu-12377 SW-PAC set with per-OS series (iPadOS omits macOS-only 04/05/07/08/19 and both omit pipa scheduler/profiler 13/14/22), added socs/sm8250/patches/xnu-12377 (sheng-platform-power + native-smp-secondary), and added j716f-swpac-probe.patch calling j716f_swpac_probe() after IOKitBSDInit(). All patch combinations apply cleanly (iPadOS 27: 123 arch/soc/os/device patches + probe; macOS 27: 198 + probe in the offline git-apply matrix).",
   "Advanced the 27 kernels to the J716F storage stage: the SW-PAC probe patch now inserts directly after IOKitBSDInit() so j716f-storage-init.patch keeps applying; device:patches/xnu-12377/j716f-27-storage-series adds the J716F storage bring-up, incremental-link dependency and storage power probe; both 27 defconfigs enable CONFIG_XNU_SOURCE_STORAGE, NativeRamBlock and the upstream owner/root/cache/Data chain with the profile SystemOS UUIDs; build-j716f-storage-active.py accepts arm64e/27.0 compile records; and only RamBlock is mapped as an embedded component for 27 (the 17 display/keystore mapping stays scoped to the 17 override). Offline git-apply matrix now passes 127 patches for iPadOS 27 and 202 for macOS 27.",
   "Ported the Tier 1 offline SW-PAC host tools from UniXNU-pipa-macos27 (same BSD-2-Clause-Patent sources): scripts/rewrite-arm64e-pac.py (ARM64e PAC/LRCPC/PSTATE static Mach-O rewriter) and scripts/prepare-arm64e-rootfs.py (IPSW/rootfs/prelink/dyld_shared_cache batch pipeline) with their two unit-test files. The rewriter test suite passes 15/15 locally on Windows; both suites run in j716f-ci.yml on ubuntu-latest (the rootfs pipeline test needs POSIX symlinks). Rootfs rewriting itself is the next stage after the 27 kernel link.",
+  "Completed the macOS 27.3 (26C5035r) M0 board/payload/runtime integration in board.toml and configs/j716f_macos27_defconfig (plus iPadOS 27 display/keystore wiring in configs/j716f_ipados27_defconfig): added GopFramebuffer, AppleKeyStoreState, SoftwareAES, and DarwinBoot to the macos-27 override, wired build-j716f-display-keystore-27.py, configured Mac17,11 ADT (chip_id=6050, vmm-present=1, kern.maxvnodes=66560, unoccluded 2560x1600 display), 19.2->24 MHz timebase scaling (timebase-hz=24000000 timebase-user=1), SGI 0 SMP, 64 GiB Data runtime with boot_shims + spotlight_off, UNXNFAT1 uefi-chunks ramdisk compression for the 96 MiB boot partition budget, and added .github/workflows/j716f-macos27-full.yml.",
 ]
 completion = [
   "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository against unmodified upstream UniXNU/UniXNU.",
@@ -152,6 +153,10 @@ result = "Tier 1 IPSW/rootfs/prelink batch rewrite pipeline ported from UniXNU-p
 kind = "source"
 reference = "scripts/test-rewrite-arm64e-pac.py"
 result = "Tier 1 rewriter unit tests (15/15 passed with Python 3.14 on Windows)"
+[[area.evidence]]
+kind = "source"
+reference = ".github/workflows/j716f-macos27-full.yml"
+result = "End-to-end GitHub Actions macOS runner workflow for TB-J716F macOS 27.3 (full prelink, Data seed, boot_shims, payload, optional <=96 MiB UNXNFAT1 boot.img, and userdata dry-run)"
 [[area.evidence]]
 kind = "host"
 reference = ".github/workflows/j716f-ci.yml"
@@ -395,6 +400,10 @@ paths = [
   "patches/xnu/j716f-verbose-text-console.patch",
   "package/display/**",
   "scripts/build-j716f-display-keystore.py",
+  "scripts/build-j716f-display-keystore-27.py",
+  "scripts/legacy-display-26C5035r.json",
+  "scripts/software-aes-26C5035r.json",
+  "scripts/legacy-display-24A446.json",
 ]
 inputs = [
   "2560x1600 32-bit BGRX inherited UEFI GOP framebuffer at 0x9C000000 (Display Reserved 36 MiB).",
@@ -436,6 +445,7 @@ findings = [
   "Extended scripts/build-j716f-display-keystore.py to audit 21H461 AppleUSBXDCI/AppleUSBXHCI ABIs and compile package/usb/J716fQcomDwc3.cpp, J716fUsbProbe.cpp, and package/power/J716fPowerControl.c into libNativeLegacyDisplay.late.a, and wired j716f_native_usb_probe() and j716f_power_control_install() into package/display/J716fLegacyDisplayProbe.cpp.",
   "Extended scripts/build-j716f-display-keystore.py to compile package/power/J716fSleep.cpp (and track J716fSleepCore.h / J716fGpuDcvsCore.h) into libNativeLegacyDisplay.late.a and wired opt-in j716f_sleep_probe() into package/display/J716fLegacyDisplayProbe.cpp.",
   "Extended scripts/build-j716f-display-keystore.py to compile package/sensors/ (J716fQrtrCore.c, J716fFastRpcCore.c, J716fExt4Ro.c, J716fSlpiProbe.cpp) into libNativeLegacyDisplay.late.a and wired weak-imported j716f_slpi_probe() into package/display/J716fLegacyDisplayProbe.cpp.",
+  "Ported 27 arm64e Display + AppleKeyStoreState + SoftwareAES archive builder (scripts/build-j716f-display-keystore-27.py) with reviewed BSD-2-Clause-Patent ABI fixtures (legacy-display-26C5035r.json, software-aes-26C5035r.json, legacy-display-24A446.json), added package/display/J716fSoftwareAesProbe.cpp, and extended package/display/J716fLegacyDisplayProbe.cpp with NATIVE_LEGACY_MACOS support (IOPlatformDevice, 263 PPI dot-pitch, 26C5035r +8652/+8656 power state, AppleDisplay child attachment, and J716F_DISPLAY_27_MINIMAL isolation with strong arm64e hook fallbacks); verified offline --self-test (483 macOS / 379 iPadOS / 285 AES slots + upstream DPU anchors).",
 ]
 completion = [
   "Native XNU framebuffer/display driver (GopFramebuffer / IOMobileFramebufferLegacy) with Adreno 650 fb-gpu=1 scanout, zero-copy SM8250 DPU 6.0 direct scanout (dpu-scanout=2), RM692E6 DSI0 CoreBrightness backlight control, and AppleKeyStoreState (aks=1) render iPadOS WindowServer/SpringBoard cleanly on hardware.",
@@ -462,6 +472,14 @@ result = "J716F board probe publishing UEFI GOP framebuffer as IOMobileFramebuff
 kind = "source"
 reference = "package/display/J716fKeyStoreProbe.cpp"
 result = "J716F board probe publishing AppleKeyStoreState (aks=1, software key wrapping keyed from /chosen/unique-chip-id)"
+[[area.evidence]]
+kind = "source"
+reference = "scripts/build-j716f-display-keystore-27.py"
+result = "arm64e 27 display/keystore/SoftwareAES archive builder (483-slot 26C5035r macOS 27.3 + 379-slot 24A446 iPadOS 27 + 285-slot IOAESAccelerator PAC verification, offline --self-test PASS)"
+[[area.evidence]]
+kind = "source"
+reference = "package/display/J716fSoftwareAesProbe.cpp"
+result = "macOS 27.3 IOAESAccelerator probe satisfying AppleImage4 /defaults matching"
 [[area.evidence]]
 kind = "device"
 reference = "package/display/J716fLegacyDisplayProbe.cpp"

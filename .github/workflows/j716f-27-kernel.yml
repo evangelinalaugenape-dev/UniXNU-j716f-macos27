@@ -21,6 +21,11 @@ on:
           - macos-15-intel
           - macos-15
           - macos-26
+      skip_prelink:
+        description: "Skip prelink (true for fast native kernel compile smoke test, false for full prelink)"
+        required: false
+        default: true
+        type: boolean
   push:
     branches: [main]
     paths:
@@ -31,7 +36,13 @@ on:
       - patches/xnu-12377/**
       - socs/sm8250/patches/xnu-12377/**
       - package/swpac/**
+      - package/display/J716fLegacyDisplayProbe.cpp
+      - package/display/J716fSoftwareAesProbe.cpp
       - scripts/build-j716f-swpac.py
+      - scripts/build-j716f-display-keystore-27.py
+      - scripts/legacy-display-24A446.json
+      - scripts/legacy-display-26C5035r.json
+      - scripts/software-aes-26C5035r.json
 
 permissions:
   contents: read
@@ -166,12 +177,17 @@ jobs:
           assert modules[("refer", "libpthread")]["pin"] == "1f4f5265b319111142f1bf3a27d4484ef5a98314"
           board = status["board"]
           assert board["os"]["xnu_version"] == "12377.121.6"
-          assert board["components"]["include"] == [
-              "ArmDTPlatform", "ArmCpu", "RamBlock", "XnuPrelink"
+          is_macos = os.environ["TARGET_ID"] == "macos27"
+          expected_components = [
+              "ArmDTPlatform", "ArmCpu", "RamBlock", "GopFramebuffer",
+              "AppleKeyStoreState", "XnuPrelink", "DarwinBoot",
           ]
+          if is_macos:
+              expected_components.insert(5, "SoftwareAES")
+          assert board["components"]["include"] == expected_components, board["components"]["include"]
           kernel = board["kernel"]
           expected_os_series = "os:patches/xnu/series"
-          suffix = "ipados27-series" if os.environ["TARGET_ID"] == "ipados27" else "macos27-series"
+          suffix = "ipados27-series" if not is_macos else "macos27-series"
           assert kernel["patch_series"] == [
               "arch:patches/xnu/series",
               "soc:patches/xnu-12377/series",
@@ -187,8 +203,16 @@ jobs:
               "build-libpthread-kernel.py",
               "build-j716f-swpac.py",
               "build-j716f-storage-active.py",
+              "build-j716f-display-keystore-27.py",
           ]
-          assert kernel["embedded_components"] == {"RamBlock": "build-j716f-storage-active.py"}
+          expected_embedded = {
+              "RamBlock": "build-j716f-storage-active.py",
+              "GopFramebuffer": "build-j716f-display-keystore-27.py",
+              "AppleKeyStoreState": "build-j716f-display-keystore-27.py",
+          }
+          if is_macos:
+              expected_embedded["SoftwareAES"] = "build-j716f-display-keystore-27.py"
+          assert kernel["embedded_components"] == expected_embedded
           config = Path(status["config_path"]).read_text().splitlines()
           for line in (
               "CONFIG_XNU_BUILD_ARCHIVES=y",
@@ -197,7 +221,7 @@ jobs:
               "CONFIG_XNU_SOURCE_PTHREAD=y",
               'CONFIG_XNU_CRYPTO_BOOTSTRAP="source"',
               "CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y",
-              "CONFIG_XNU_NATIVE_LEGACY_DISPLAY=n",
+              "CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y",
               "CONFIG_XNU_SOURCE_STORAGE=y",
               "CONFIG_XNU_NATIVE_RAM_BLOCK=y",
               "CONFIG_XNU_OWNER_ROOT_AUDIT=y",
@@ -248,9 +272,15 @@ jobs:
         working-directory: unixnu
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          SKIP_PRELINK: ${{ inputs.skip_prelink == false && 'false' || 'true' }}
         run: |
           set -euo pipefail
-          ./unixnu build kernel -D "$UNIXNU_DEVICE" --os "$OS_FLAG" --skip-prelink
+          if [ "$SKIP_PRELINK" = "false" ]; then
+            ./unixnu ipsw fetch -D "$UNIXNU_DEVICE" --os "$OS_FLAG"
+            ./unixnu build kernel -D "$UNIXNU_DEVICE" --os "$OS_FLAG"
+          else
+            ./unixnu build kernel -D "$UNIXNU_DEVICE" --os "$OS_FLAG" --skip-prelink
+          fi
           python3 - <<'PY'
           import json
           import os
@@ -265,12 +295,15 @@ jobs:
           magic, cputype, _, filetype = struct.unpack_from("<IIII", data)
           assert magic == 0xFEEDFACF, f"unexpected Mach-O magic: {magic:#x}"
           assert cputype == 0x0100000C, f"unexpected cputype: {cputype:#x}"
-          assert filetype == 2, f"unexpected Mach-O filetype: {filetype}"
           record = json.loads(kernel.with_suffix(".json").read_text())
-          assert record["prelink_skipped"] is True
-          assert record["kernelcache_kexts_added"] is False
+          if os.environ["SKIP_PRELINK"] == "true":
+              assert filetype == 2, f"unexpected Mach-O filetype: {filetype}"
+              assert record["prelink_skipped"] is True
+              assert record["kernelcache_kexts_added"] is False
+          else:
+              assert not record.get("prelink_skipped"), f"expected prelinked kernel: {record}"
           print(
-              f"Verified native arm64e MH_EXECUTE: {len(data)} bytes, "
+              f"Verified arm64e kernel.macho: {len(data)} bytes, filetype={filetype}, "
               f"sha256={record['candidate_sha256']}"
           )
           PY

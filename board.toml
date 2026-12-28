@@ -271,16 +271,16 @@ boot_partition_bytes = 100663296
 # ============================================================================
 # 27 arm64e uses the official 4 KiB page profile and Software PAC because SM8250-AC
 # (Cortex-A77/A55, ARMv8.2-A) has no FEAT_PAuth. The kernel selects the upstream arch,
-# SM8250 12377 SoC, OS 27 and J716F SW-PAC patch series plus the Tier 2/3 SW-PAC archive.
-# J716F 17 storage/display archives are not yet ported to 24A446; their owner, display and
-# GPU runtime flags stay out of this kernel stage (tracked as the next stages in porting.toml).
+# SM8250 12377 SoC, OS 27, J716F SW-PAC and storage patch series plus the Tier 2/3
+# SW-PAC archive, J716F 27 storage archive, and 24A446 GopFramebuffer + AppleKeyStoreState
+# display/keystore archive (build-j716f-display-keystore-27.py).
 [os_overrides."ipados-27.0.1-24A446"]
 remove = [
   "payload.trust_cache_sha256",
 ]
 
 [os_overrides."ipados-27.0.1-24A446".components]
-include = ["ArmDTPlatform", "ArmCpu", "RamBlock", "XnuPrelink"]
+include = ["ArmDTPlatform", "ArmCpu", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "XnuPrelink", "DarwinBoot"]
 
 [os_overrides."ipados-27.0.1-24A446".kernel]
 defconfig = "j716f_ipados27_defconfig"
@@ -300,13 +300,16 @@ archives = [
   "build-libpthread-kernel.py",
   "build-j716f-swpac.py",
   "build-j716f-storage-active.py",
+  "build-j716f-display-keystore-27.py",
 ]
 
 [os_overrides."ipados-27.0.1-24A446".kernel.embedded_components]
 RamBlock = "build-j716f-storage-active.py"
+GopFramebuffer = "build-j716f-display-keystore-27.py"
+AppleKeyStoreState = "build-j716f-display-keystore-27.py"
 
 # ============================================================================
-# macOS 27.3 (26C5035r, arm64e, xnu-12377.121.6) — full 27 port
+# macOS 27.3 (26C5035r, arm64e, xnu-12377.121.6) — full 27 port (CPU GOP M0)
 # ============================================================================
 [os_overrides."macos-27.3-26C5035r"]
 remove = [
@@ -316,7 +319,16 @@ remove = [
 ]
 
 [os_overrides."macos-27.3-26C5035r".components]
-include = ["ArmDTPlatform", "ArmCpu", "RamBlock", "XnuPrelink"]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "RamBlock",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+  "SoftwareAES",
+  "XnuPrelink",
+  "DarwinBoot",
+]
 
 [os_overrides."macos-27.3-26C5035r".kernel]
 defconfig = "j716f_macos27_defconfig"
@@ -336,7 +348,117 @@ archives = [
   "build-libpthread-kernel.py",
   "build-j716f-swpac.py",
   "build-j716f-storage-active.py",
+  "build-j716f-display-keystore-27.py",
 ]
 
 [os_overrides."macos-27.3-26C5035r".kernel.embedded_components]
 RamBlock = "build-j716f-storage-active.py"
+GopFramebuffer = "build-j716f-display-keystore-27.py"
+AppleKeyStoreState = "build-j716f-display-keystore-27.py"
+SoftwareAES = "build-j716f-display-keystore-27.py"
+
+[os_overrides."macos-27.3-26C5035r".payload]
+volume = "J716FMACOS"
+size_mib = 192
+loader = "firmware"
+timeout = 2
+boot_menu_theme = "oc-like"
+tools = true
+panic_screen = false
+title = "TB-J716F macOS 27.3 (SW-PAC, CPU GOP)"
+# SM8250 19.2 MHz hardware counter scales 5/4 to 24 MHz via timebase-hz=24000000 timebase-user=1.
+# Native GICv3 SGI 0 IPIs only (armcpu-spi-ipi=1 omitted because SM8250 GICv3 has 960 lines).
+# CPU GOP scanout + AppleKeyStoreState + SoftwareAES + 3-tier SW-PAC + UFS swap for 6 GiB RAM.
+kernel_args = [
+  "serial=3",
+  "j716f-earlylog=1",
+  "j716f-r41-continue=1",
+  "debug=0x14e",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
+  "use_contiguous_hint=0",
+  "vc-text=1",
+  "apfs-boot-shim=1",
+  "acm_fastsim=1",
+  "timebase-hz=24000000",
+  "timebase-user=1",
+  "sw-pac=canonical",
+  "sw-pac-rewrite=1",
+  "cs-lazy=1",
+  "arm64_maxoffset=0x7ffe000000",
+  "boot-payload-release=1",
+  "smp=1",
+  "armcpu-self-ipi=1",
+  "armcpu-edge=1",
+  "data-persist=2",
+  "vm_compressor=4",
+  "vm_max_num_swap_files=8",
+  "-apfs_shared_datavolume",
+  "offline-mobile-graphics-load=1",
+  "offline-legacy-register=1",
+  "offline-legacy-phase=4",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=2",
+  "offline-legacy-pm=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-cpu-present=1",
+  "fb-half=2",
+  "offline-key-events=1",
+  "aks=1",
+  "aks-sls=3",
+  "vsync=60",
+  "vsync-fixed=1",
+  "disable-watchdogd=1",
+  "ci-mps=0",
+]
+
+[os_overrides."macos-27.3-26C5035r".payload.install]
+title = "Initialize macOS Data and boot"
+confirm = "Erase macOS Data and initialize it from this installation seed?"
+confirm_titles = ["Initialize Data and boot"]
+confirm_args = ["data-reset=1"]
+
+[os_overrides."macos-27.3-26C5035r".payload.adt]
+# T6050 chip ID for Mac17,11 (from profiles/os/macos-27.3-26C5035r/profile.toml).
+chip_id = "6050"
+root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+unique_chip_id = "required"
+psci_method = "smc"
+packed_data_ramdisk = true
+owned_memory_size = 0x120000000
+owned_memory_outside_ranges = 8
+loader_inputs = true
+
+[os_overrides."macos-27.3-26C5035r".adt.defaults.u32]
+sleep-disabled = 1
+vmm-present = 1
+"kern.maxvnodes" = 66560
+
+[os_overrides."macos-27.3-26C5035r".adt.product.u32]
+# TB-J716F has an unoccluded rectangular 2560x1600 OLED panel.
+"partially-occluded-display" = 0
+"has-round-cornered-mac-display" = 0
+
+[os_overrides."macos-27.3-26C5035r".payload.runtime]
+tool = "scripts/build-boot-runtime.py"
+target = "macos27"
+build = "26C5035r"
+# M0/M1 CPU GOP bring-up: omit Adreno740 GPU plugin build while still staging
+# apfs_boot_util (boot_shims), .skipbuddy, spotlight-off, and owner trust cache.
+gpu_addon = false
+data_seed_tool = "scripts/make-macos-data-seed.py"
+skip_setup = true
+# TB-J716F 128 GB UFS userdata is 108.26 GiB: OS (~10.9) + SystemOS (~2.4) + App (~0.05)
+# + vroot + 1 GiB log reserve + 64 GiB Data = ~79 GiB (leaves ~29 GiB headroom).
+data_gib = 64
+boot_shims = true
+spotlight_off = true
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+
+[os_overrides."macos-27.3-26C5035r".bootimg.image]
+header_version = 0
+pagesize = 4096
+# Compress the 192 MiB logical macOS payload FAT into UNXNFAT1 UEFI chunks to stay
+# inside TB-J716F's 96 MiB (100,663,296 B) boot_a/boot_b partition limit.
+ramdisk_compression = "uefi-chunks"

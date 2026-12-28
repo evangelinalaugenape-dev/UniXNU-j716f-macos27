@@ -2,6 +2,7 @@ name: J716F macOS 27.3 Full Cloud Build (SW-PAC)
 
 # End-to-end GitHub Actions macOS runner pipeline for Lenovo Xiaoxin Pad Pro 2021
 # (TB-J716F, Snapdragon 870 / SM8250-AC) targeting macOS 27.3 (26C5035r, Mac17,11).
+# Target branch: feat/macos27-m0-port (M0 macOS 27.3 SW-PAC bring-up).
 #
 # Stages:
 #   - kernel-prelink:        Builds full prelinked arm64e SW-PAC kernel.macho (no secrets/DTB needed).

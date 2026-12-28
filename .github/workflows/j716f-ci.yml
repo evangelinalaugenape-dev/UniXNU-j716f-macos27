@@ -284,7 +284,12 @@ jobs:
               assert len(macos_cmdline) < 1000, f"macos-27 kernel_args too long: {len(macos_cmdline)}"
               assert "timebase-hz=24000000" in board["payload"]["kernel_args"]
               assert "armcpu-spi-ipi=1" not in board["payload"]["kernel_args"]
+              assert "wdt=-1" in board["payload"]["kernel_args"]
+              assert "-apfs_shared_datavolume" not in board["payload"]["kernel_args"]
               assert board["payload"]["adt"]["chip_id"] == "6050"
+              assert board["payload"]["adt"]["persistent_data"] is True
+              assert board["payload"]["adt"]["owned_memory_excluded_ranges"] == 64
+              assert board["payload"]["adt"]["owned_memory_outside_ranges"] == 64
               assert board["payload"]["runtime"]["target"] == "macos27"
               assert board["payload"]["runtime"]["build"] == "26C5035r"
           assert "CONFIG_XNU_ARM64_16K_PAGES=y" not in config
@@ -442,7 +447,7 @@ jobs:
             "$STOR/r41/R41UfsTransport.cpp" \
             "$STOR/r41/tests/R41RootWindowModel.cpp" \
             -o "$OUT/test_r41_root_window"
-          for mode in happy-path bad-manifest-sha overlap-windows no-shngroot; do
+          for mode in happy-path macos-3win bad-manifest-sha overlap-windows no-shngroot; do
             "$OUT/test_r41_root_window" --synthetic "$mode"
           done
 

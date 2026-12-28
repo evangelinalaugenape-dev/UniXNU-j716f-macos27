@@ -46,10 +46,27 @@ extern "C" void j716f_r41_block_init(void) __asm__("__GLOBAL__sub_I_R41RootWindo
 extern "C" void j716f_ram_block_init(void) __asm__("__GLOBAL__sub_I_NativeRamBlock.cpp");
 extern "C" __attribute__((weak)) void (*arm64_platform_sleep_hook)(boolean_t) = nullptr;
 
+#if defined(__has_include)
+#if __has_include("R41ProfileUuids.h")
+#include "R41ProfileUuids.h"
+#endif
+#endif
+#ifndef J716F_R41_SYSTEMOS_UUID
+#define J716F_R41_SYSTEMOS_UUID "8846FE78-2910-4297-AF97-D59BB6F8FC16"
+#endif
+#ifndef J716F_R41_OS_UUID
+#define J716F_R41_OS_UUID "04769D26-2CA0-4825-B443-E2E5F88300F2"
+#endif
+
 namespace {
 const OSMetaClass *g_storage_parent = nullptr;
-constexpr char kSystemOsUuid[] = "8846FE78-2910-4297-AF97-D59BB6F8FC16";
-constexpr char kOsRootUuid[] = "04769D26-2CA0-4825-B443-E2E5F88300F2";
+constexpr char kSystemOsUuid[] = J716F_R41_SYSTEMOS_UUID;
+constexpr char kOsRootUuid[] = J716F_R41_OS_UUID;
+#ifdef J716F_R41_APP_UUID
+constexpr const char *kAppUuid = J716F_R41_APP_UUID;
+#else
+constexpr const char *kAppUuid = nullptr;
+#endif
 }  // namespace
 
 extern "C" const OSMetaClass *j716f_r41_storage_parent(void) {
@@ -111,6 +128,10 @@ struct WindowPublishState {
   bool os_ready = false;
   uint32_t os_ms = 0;
   char os_bsd[20] = {};
+  bool app_started = false;
+  bool app_ready = false;
+  uint32_t app_ms = 0;
+  char app_bsd[20] = {};
 };
 
 KernelContext kctx;
@@ -119,6 +140,7 @@ InitReport g_init_report;
 WindowPublishState g_pub;
 IOService *g_sysos_device = nullptr;
 IOService *g_os_device = nullptr;
+IOService *g_app_device = nullptr;
 
 bool contextLive(const KernelContext &c) {
   return __atomic_load_n(&c.live, __ATOMIC_ACQUIRE) != 0 &&
@@ -559,6 +581,28 @@ void publishRootWindows(WindowPublishState &p) {
     os_dev->release();
   }
 
+  // 2b. Publish optional App cryptex window (macOS 27.3 Cryptex1,AppOS) when present.
+  if (m.app_index >= 0 && kAppUuid != nullptr) {
+    const auto &app_w = m.windows[m.app_index];
+    IOService *app_dev = j716f_r41_create_window_device(
+        &transport, 2, "App", app_w.abs_offset, app_w.size_bytes);
+    if (app_dev && app_dev->attach(provider) && app_dev->start(provider)) {
+      g_app_device = app_dev;
+      p.app_started = true;
+      for (unsigned step = 0; step < 100; ++step) {
+        IOSleep(100);
+        p.app_ms = (step + 1) * 100;
+        if (findUuidMediaInSubtree(g_app_device, kAppUuid, p.app_bsd, sizeof(p.app_bsd))) {
+          p.app_ready = true;
+          break;
+        }
+      }
+      if (!p.app_ready) dumpSubtreeMedia("App", g_app_device);
+    } else if (app_dev) {
+      app_dev->release();
+    }
+  }
+
   // 3. Optional Stage 7 RAM Data disk: start NativeRamBlock only when DarwinBoot
   // placed a non-zero PackedRAMDisk or RAMDisk range into /chosen/memory-map.
   IORegistryEntry *mem_map = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
@@ -686,27 +730,32 @@ unsigned runPreRoot() {
   const Stats ts = transport.stats();
   uint64_t s_rd = 0, s_by = 0, s_wr = 0, s_er = 0;
   uint64_t o_rd = 0, o_by = 0, o_wr = 0, o_er = 0;
+  uint64_t a_rd = 0, a_by = 0, a_wr = 0, a_er = 0;
   j716f_r41_window_stats(0, &s_rd, &s_by, &s_wr, &s_er);
   j716f_r41_window_stats(1, &o_rd, &o_by, &o_wr, &o_er);
+  j716f_r41_window_stats(2, &a_rd, &a_by, &a_wr, &a_er);
 
   printf("[J716F r41] pre ph=%s err=%s rec=%u hw=%u l4ok=%u shng=%u/%u ver=%u wins=%u img=%llu\n",
          phaseName(r.phase), errorName(r.error), unsigned(r.record_valid),
          unsigned(r.hardware_matched), unsigned(r.lun4_matched),
          unsigned(r.gpt.manifest.valid), r.gpt.manifest.status, r.gpt.manifest.version,
          r.gpt.manifest.window_count, (unsigned long long)r.gpt.manifest.image_bytes);
-  printf("[J716F r41] pre kext=%u/%x par=%u/%u/%u reg=%u sysos=%u/%u/%ums/%s os=%u/%u/%ums/%s\n",
+  printf("[J716F r41] pre kext=%u/%x par=%u/%u/%u reg=%u sysos=%u/%u/%ums/%s os=%u/%u/%ums/%s app=%u/%u/%ums/%s\n",
          unsigned(g_pub.kext_loaded), unsigned(g_pub.kext_status),
          unsigned(g_pub.parent_matched), g_pub.parent_size, g_pub.source_size,
          unsigned(g_pub.classes_registered),
          unsigned(g_pub.sysos_started), unsigned(g_pub.sysos_ready), g_pub.sysos_ms,
          g_pub.sysos_bsd[0] ? g_pub.sysos_bsd : "-",
          unsigned(g_pub.os_started), unsigned(g_pub.os_ready), g_pub.os_ms,
-         g_pub.os_bsd[0] ? g_pub.os_bsd : "-");
-  printf("[J716F r41] pre io sys=%llu/%lluB os=%llu/%lluB wr=%llu/%llu er=%llu/%llu tcmd=%llu tblk=%llu maxch=%u post=%u/%u/%x/%x\n",
+         g_pub.os_bsd[0] ? g_pub.os_bsd : "-",
+         unsigned(g_pub.app_started), unsigned(g_pub.app_ready), g_pub.app_ms,
+         g_pub.app_bsd[0] ? g_pub.app_bsd : "-");
+  printf("[J716F r41] pre io sys=%llu/%lluB os=%llu/%lluB app=%llu/%lluB wr=%llu/%llu/%llu er=%llu/%llu/%llu tcmd=%llu tblk=%llu maxch=%u post=%u/%u/%x/%x\n",
          (unsigned long long)s_rd, (unsigned long long)s_by,
          (unsigned long long)o_rd, (unsigned long long)o_by,
-         (unsigned long long)s_wr, (unsigned long long)o_wr,
-         (unsigned long long)s_er, (unsigned long long)o_er,
+         (unsigned long long)a_rd, (unsigned long long)a_by,
+         (unsigned long long)s_wr, (unsigned long long)o_wr, (unsigned long long)a_wr,
+         (unsigned long long)s_er, (unsigned long long)o_er, (unsigned long long)a_er,
          (unsigned long long)ts.read_commands, (unsigned long long)ts.blocks_read,
          ts.max_chunk_blocks, unsigned(post.checked), unsigned(post.display_slot4_unchanged),
          post.cb2_fsr, post.cb3_fsr);
@@ -721,21 +770,25 @@ void reportPostRootAndRestart(const char *root_dev, const char *fs_type, int rea
   const Stats ts = transport.stats();
   uint64_t s_rd = 0, s_by = 0, s_wr = 0, s_er = 0;
   uint64_t o_rd = 0, o_by = 0, o_wr = 0, o_er = 0;
+  uint64_t a_rd = 0, a_by = 0, a_wr = 0, a_er = 0;
   j716f_r41_window_stats(0, &s_rd, &s_by, &s_wr, &s_er);
   j716f_r41_window_stats(1, &o_rd, &o_by, &o_wr, &o_er);
+  j716f_r41_window_stats(2, &a_rd, &a_by, &a_wr, &a_er);
 
   for (unsigned copy = 0; copy < 2; ++copy) {
     printf("[J716F r41] post c=%u rootdev=%s fstype=%s rdonly=%d autherr=%d\n",
            copy, root_dev ? root_dev : "-", fs_type ? fs_type : "-", readonly, autherr);
     printf("[J716F r41] post c=%u launchd_err=%d size=%llu magic=%08x sysver_err=%d sysver_size=%llu\n",
            copy, launchd_err, launchd_size, launchd_magic, sysver_err, sysver_size);
-    printf("[J716F r41] post c=%u sysos=%s os=%s sys_io=%llu/%lluB os_io=%llu/%lluB wr=%llu/%llu er=%llu/%llu\n",
+    printf("[J716F r41] post c=%u sysos=%s os=%s app=%s sys_io=%llu/%lluB os_io=%llu/%lluB app_io=%llu/%lluB wr=%llu/%llu/%llu er=%llu/%llu/%llu\n",
            copy, g_pub.sysos_bsd[0] ? g_pub.sysos_bsd : "-",
            g_pub.os_bsd[0] ? g_pub.os_bsd : "-",
+           g_pub.app_bsd[0] ? g_pub.app_bsd : "-",
            (unsigned long long)s_rd, (unsigned long long)s_by,
            (unsigned long long)o_rd, (unsigned long long)o_by,
-           (unsigned long long)s_wr, (unsigned long long)o_wr,
-           (unsigned long long)s_er, (unsigned long long)o_er);
+           (unsigned long long)a_rd, (unsigned long long)a_by,
+           (unsigned long long)s_wr, (unsigned long long)o_wr, (unsigned long long)a_wr,
+           (unsigned long long)s_er, (unsigned long long)o_er, (unsigned long long)a_er);
     printf("[J716F r41] post c=%u tcmd=%llu tblk=%llu maxch=%u quar=%u post=%u disp4=%u fsr=%x/%x tlb=%x/%x rsr=%x db=%x\n",
            copy, (unsigned long long)ts.read_commands, (unsigned long long)ts.blocks_read,
            ts.max_chunk_blocks, unsigned(ts.quarantined),
@@ -768,6 +821,9 @@ int authenticateWindowProvider(IOService *provider, const char *uuid, uint8_t *d
   } else if (provider == g_sysos_device && m.systemos_index >= 0) {
     win_idx = m.systemos_index;
     expected_uuid = kSystemOsUuid;
+  } else if (provider == g_app_device && m.app_index >= 0 && kAppUuid != nullptr) {
+    win_idx = m.app_index;
+    expected_uuid = kAppUuid;
   } else {
     return -1;
   }
@@ -870,49 +926,58 @@ extern "C" int native_verified_block_volume_device(const char *uuid, dev_t *devi
   if (!uuid || !device || !path || size < 6 || strlen(uuid) != 36) return 0;
   *device = NODEV;
   path[0] = '\0';
-  OSDictionary *matching = IOService::serviceMatching("IOMedia");
-  OSDictionary *properties = OSDictionary::withCapacity(1);
-  OSString *wanted = OSString::withCString(uuid);
-  bool ready = matching && properties && wanted &&
-               properties->setObject("UUID", wanted) &&
-               matching->setObject("IOPropertyMatch", properties);
-  OSSafeReleaseNULL(wanted);
-  OSSafeReleaseNULL(properties);
-  OSIterator *iterator = ready ? IOService::getMatchingServices(matching) : nullptr;
-  OSSafeReleaseNULL(matching);
-  if (!iterator) return 0;
-
-  unsigned matches = 0;
-  bool authenticated = false;
-  dev_t candidate = NODEV;
-  char candidate_path[64] = {};
-  while (OSObject *object = iterator->getNextObject()) {
-    IOService *media = OSDynamicCast(IOService, object);
-    if (!media) continue;
-    if (++matches != 1) {
-      authenticated = false;
-      break;
-    }
-    OSString *identity = OSDynamicCast(OSString, media->getProperty("UUID"));
-    OSString *name = OSDynamicCast(OSString, media->getProperty(kIOBSDNameKey));
-    OSNumber *mjr = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMajorKey));
-    OSNumber *mnr = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMinorKey));
-    if (!identity || strcmp(identity->getCStringNoCopy(), uuid) || !name || !mjr || !mnr ||
-        !name->getLength() || name->getLength() >= sizeof(candidate_path) - 6 ||
-        name->getLength() >= size - 6 || mjr->unsigned64BitValue() > 255 ||
-        mnr->unsigned64BitValue() > 0xffffff) {
+  for (unsigned attempt = 0; attempt < 50; ++attempt) {
+    OSDictionary *matching = IOService::serviceMatching("IOMedia");
+    OSDictionary *properties = OSDictionary::withCapacity(1);
+    OSString *wanted = OSString::withCString(uuid);
+    bool ready = matching && properties && wanted &&
+                 properties->setObject("UUID", wanted) &&
+                 matching->setObject("IOPropertyMatch", properties);
+    OSSafeReleaseNULL(wanted);
+    OSSafeReleaseNULL(properties);
+    OSIterator *iterator = ready ? IOService::getMatchingServices(matching) : nullptr;
+    OSSafeReleaseNULL(matching);
+    if (!iterator) {
+      IOSleep(100);
       continue;
     }
-    candidate = static_cast<dev_t>(makedev(mjr->unsigned32BitValue(), mnr->unsigned32BitValue()));
-    if (!native_verified_block_root_authorized(candidate)) continue;
-    snprintf(candidate_path, sizeof(candidate_path), "/dev/%s", name->getCStringNoCopy());
-    authenticated = true;
+
+    unsigned matches = 0;
+    bool authenticated = false;
+    dev_t candidate = NODEV;
+    char candidate_path[64] = {};
+    while (OSObject *object = iterator->getNextObject()) {
+      IOService *media = OSDynamicCast(IOService, object);
+      if (!media) continue;
+      if (++matches != 1) {
+        authenticated = false;
+        break;
+      }
+      OSString *identity = OSDynamicCast(OSString, media->getProperty("UUID"));
+      OSString *name = OSDynamicCast(OSString, media->getProperty(kIOBSDNameKey));
+      OSNumber *mjr = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMajorKey));
+      OSNumber *mnr = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMinorKey));
+      if (!identity || strcmp(identity->getCStringNoCopy(), uuid) || !name || !mjr || !mnr ||
+          !name->getLength() || name->getLength() >= sizeof(candidate_path) - 6 ||
+          name->getLength() >= size - 6 || mjr->unsigned64BitValue() > 255 ||
+          mnr->unsigned64BitValue() > 0xffffff) {
+        continue;
+      }
+      candidate = static_cast<dev_t>(makedev(mjr->unsigned32BitValue(), mnr->unsigned32BitValue()));
+      if (!native_verified_block_root_authorized(candidate)) continue;
+      snprintf(candidate_path, sizeof(candidate_path), "/dev/%s", name->getCStringNoCopy());
+      authenticated = true;
+    }
+    iterator->release();
+    if (authenticated && matches == 1) {
+      *device = candidate;
+      strlcpy(path, candidate_path, size);
+      return 1;
+    }
+    if (matches > 1) return 0;
+    IOSleep(100);
   }
-  iterator->release();
-  if (!authenticated || matches != 1) return 0;
-  *device = candidate;
-  strlcpy(path, candidate_path, size);
-  return 1;
+  return 0;
 }
 
 // Dual Data store backend for NativeRamBlock:

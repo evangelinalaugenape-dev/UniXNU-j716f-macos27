@@ -148,12 +148,43 @@ jobs:
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
           df -h "$GITHUB_WORKSPACE"
 
-      - name: Run offline 27 ABI & Tier 1 SW-PAC self-tests
+      - name: Run offline 27 ABI, Tier 1 SW-PAC & R41 storage sanitizer tests
+        shell: bash
         run: |
           set -euo pipefail
           python3 device/scripts/build-j716f-display-keystore-27.py --self-test --unixnu unixnu
           python3 device/scripts/test-rewrite-arm64e-pac.py
           python3 device/scripts/test-prepare-arm64e-rootfs.py
+
+          PLAT="device/socs/sm8250/kits/Sm8250Platform"
+          STOR="device/package/storage"
+          OUT="$RUNNER_TEMP/j716f-r41-tests"
+          mkdir -p "$OUT"
+          CXXFLAGS="-std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer"
+          export ASAN_OPTIONS="halt_on_error=1"
+          export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1"
+
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -I"$STOR/r41" -c "$STOR/r41/R35Record.c" -o "$OUT/R35Record.o"
+          clang++ $CXXFLAGS -I"$STOR" -I"$STOR/r41" -I"$STOR/include" -I"$PLAT" \
+            "$OUT/R35Record.o" \
+            "$PLAT/AppsSmmuOwner.cpp" \
+            "$STOR/r41/KnownBlockReference.cpp" \
+            "$STOR/r41/R41UfsTransport.cpp" \
+            "$STOR/r41/tests/R41RootWindowModel.cpp" \
+            -o "$OUT/test_r41_root_window"
+          for mode in happy-path macos-3win bad-manifest-sha overlap-windows no-shngroot; do
+            "$OUT/test_r41_root_window" --synthetic "$mode"
+          done
+
+          clang++ $CXXFLAGS -I"$STOR" -I"$STOR/r41" -I"$STOR/include" -I"$PLAT" \
+            "$OUT/R35Record.o" \
+            "$PLAT/AppsSmmuOwner.cpp" \
+            "$STOR/r41/KnownBlockReference.cpp" \
+            "$STOR/r41/R41UfsTransport.cpp" \
+            "$STOR/r41/tests/J716fPersistentStoreTest.cpp" \
+            -o "$OUT/test_persistent_store"
+          "$OUT/test_persistent_store"
 
       - name: Configure macOS 27.3 profile and fetch upstream sources + IPSW components
         working-directory: unixnu
@@ -255,6 +286,32 @@ jobs:
           payload = Path("out/j716f/macos-27.3-26C5035r/j716f_macos27/payload/payload.img")
           assert payload.is_file(), f"missing {payload}"
           print(f"PASS: macOS 27.3 payload.img ({payload.stat().st_size} B / {payload.stat().st_size >> 20} MiB)")
+
+          storage_result_path = Path("out/j716f/macos-27.3-26C5035r/j716f_macos27/tree/build/j716f-storage-active/result.json")
+          assert storage_result_path.is_file(), f"missing {storage_result_path}"
+          storage_result = json.loads(storage_result_path.read_text())
+          assert storage_result.get("macos_target_abi") is True, f"expected macos_target_abi=True, got: {storage_result}"
+          assert storage_result.get("os_uuid") == "84581E99-85BE-4957-AC53-2947E887B3E4", storage_result
+          assert storage_result.get("systemos_uuid") == "6678E466-2F88-4C56-9408-DC7361BAA0BA", storage_result
+          assert storage_result.get("app_uuid") == "F2AEA010-C8EB-4AF8-92A9-4B90781CD668", storage_result
+          print(
+              "PASS: libJ716fStorageBringup.a macOS ABI & UUIDs "
+              f"(os={storage_result['os_uuid']} sysos={storage_result['systemos_uuid']} app={storage_result['app_uuid']})"
+          )
+
+          import subprocess
+          adt_bytes = subprocess.check_output(
+              ["mtype", "-i", str(payload), "::/EFI/UniXNU/Payloads/kernel.macho.adt"]
+          )
+          for required in (
+              b"darwinboot-memory-excluded\x00",
+              b"darwinboot-memory-outside\x00",
+              b"darwinboot-loader-inputs\x00",
+              b"84581E99-85BE-4957-AC53-2947E887B3E4",
+          ):
+              assert required in adt_bytes, f"payload ADT missing {required!r}"
+          assert b"ephemeral-storage\x00" not in adt_bytes, "payload ADT must not contain ephemeral-storage"
+          print(f"PASS: payload kernel.macho.adt ({len(adt_bytes)} B): AllocateSpan excluded/outside + persistent Data verified")
           PY
           df -h "$GITHUB_WORKSPACE"
 

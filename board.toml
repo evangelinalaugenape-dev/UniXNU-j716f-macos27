@@ -393,7 +393,6 @@ kernel_args = [
   "data-persist=2",
   "vm_compressor=4",
   "vm_max_num_swap_files=8",
-  "-apfs_shared_datavolume",
   "offline-mobile-graphics-load=1",
   "offline-legacy-register=1",
   "offline-legacy-phase=4",
@@ -410,6 +409,7 @@ kernel_args = [
   "vsync=60",
   "vsync-fixed=1",
   "disable-watchdogd=1",
+  "wdt=-1",
   "ci-mps=0",
 ]
 
@@ -426,8 +426,14 @@ root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
 unique_chip_id = "required"
 psci_method = "smc"
 packed_data_ramdisk = true
+persistent_data = true
+# owned_memory_excluded_ranges = 64 switches DarwinBoot to AllocateSpan() across
+# uefi-j716f High RAM (0xD0000000..0x1F8000000, 4736 MiB), avoiding single-run
+# AllocateWindow() OOM after loading kernel + Data seed + trust caches, and
+# persistent_data = true prevents /chosen/ephemeral-storage from being emitted.
 owned_memory_size = 0x120000000
-owned_memory_outside_ranges = 8
+owned_memory_excluded_ranges = 64
+owned_memory_outside_ranges = 64
 loader_inputs = true
 
 [os_overrides."macos-27.3-26C5035r".adt.defaults.u32]

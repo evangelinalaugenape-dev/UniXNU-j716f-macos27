@@ -1164,6 +1164,7 @@ void Transport::parseShngRootSlot0() {
     copyBytes(slot.sha256, e + 56, 32);
     if (asciiEqual(slot.name, "OS")) m.os_index = static_cast<int>(wcount);
     if (asciiEqual(slot.name, "SystemOS")) m.systemos_index = static_cast<int>(wcount);
+    if (asciiEqual(slot.name, "App")) m.app_index = static_cast<int>(wcount);
     ++wcount;
   }
 

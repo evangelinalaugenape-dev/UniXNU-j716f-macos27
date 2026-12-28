@@ -159,6 +159,7 @@ struct ShngRootManifest {
   RootWindowSpec windows[kMaxRootWindows] = {};
   int os_index = -1;
   int systemos_index = -1;
+  int app_index = -1;
 };
 
 struct GptSummary {

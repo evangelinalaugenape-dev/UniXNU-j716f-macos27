@@ -49,6 +49,7 @@ struct AlignedFake {
   bool corrupt_manifest_sha = false;
   bool overlap_windows = false;
   bool no_shngroot = false;
+  bool include_app = false;
 
   ~AlignedFake() { free(aligned_dma); }
 
@@ -96,13 +97,16 @@ struct AlignedFake {
     }
     memcpy(m, "SHNGROOT", 8);
     putLe32(m + 8, 1);
-    putLe32(m + 12, 2);
+    putLe32(m + 12, include_app ? 3 : 2);
     // OS window: offset 0x10000 (64 KiB), size 300 KiB + 512 B (non-4K-multiple size!)
     // SystemOS window: offset 0x80000 (512 KiB) [or overlapping 0x5B000 if overlap_windows], size 256 KiB
+    // App window (when include_app): offset 0xC0000 (768 KiB), size 128 KiB + 512 B (non-4K-multiple!)
     const uint64_t os_off = 0x10000ULL;
     const uint64_t os_sz = 300ULL * 1024ULL + 512ULL;  // 601 x 512B sectors (> 2 x 128 KiB!)
     const uint64_t sys_off = overlap_windows ? 0x5B000ULL : 0x80000ULL;
     const uint64_t sys_sz = 256ULL * 1024ULL;
+    const uint64_t app_off = 0xC0000ULL;
+    const uint64_t app_sz = 128ULL * 1024ULL + 512ULL;  // 257 x 512B sectors
     const uint64_t img_bytes = 0x100000ULL;  // 1 MiB
     putLe64(m + 16, img_bytes);
 
@@ -116,6 +120,7 @@ struct AlignedFake {
     };
     writeWin(0, "OS", os_off, os_sz);
     writeWin(1, "SystemOS", sys_off, sys_sz);
+    if (include_app) writeWin(2, "App", app_off, app_sz);
 
     uint8_t digest[32] = {};
     sha256Compute(m, 4064, digest);
@@ -346,6 +351,7 @@ int main(int argc, char **argv) {
   if (strcmp(mode, "bad-manifest-sha") == 0) hw.corrupt_manifest_sha = true;
   if (strcmp(mode, "overlap-windows") == 0) hw.overlap_windows = true;
   if (strcmp(mode, "no-shngroot") == 0) hw.no_shngroot = true;
+  if (strcmp(mode, "macos-3win") == 0) hw.include_app = true;
   hw.loadFromRecord(rec);
 
   const Platform plat{&hw, cbReadRam, cbRead32, cbRead64, cbWrite32,
@@ -357,7 +363,9 @@ int main(int argc, char **argv) {
 
   if (strcmp(mode, "happy-path") == 0) {
     assert(r.gpt.manifest.valid && r.gpt.manifest.status == 0);
+    assert(r.gpt.manifest.window_count == 2);
     assert(r.gpt.manifest.os_index == 0 && r.gpt.manifest.systemos_index == 1);
+    assert(r.gpt.manifest.app_index == -1);
     const auto &os_w = r.gpt.manifest.windows[r.gpt.manifest.os_index];
     assert(os_w.size_bytes == 300ULL * 1024ULL + 512ULL);
 
@@ -392,6 +400,38 @@ int main(int argc, char **argv) {
     assert(hw.smmu_writes == 0 && hw.lock_depth == 0);
     printf("PASS happy-path: SHNGROOT SHA-256 valid + 10 window-512 slicing cases + OOB refused (maxch=%u)\n",
            t.stats().max_chunk_blocks);
+  } else if (strcmp(mode, "macos-3win") == 0) {
+    assert(r.gpt.manifest.valid && r.gpt.manifest.status == 0);
+    assert(r.gpt.manifest.window_count == 3);
+    assert(r.gpt.manifest.os_index == 0 && r.gpt.manifest.systemos_index == 1 &&
+           r.gpt.manifest.app_index == 2);
+    const auto &app_w = r.gpt.manifest.windows[r.gpt.manifest.app_index];
+    assert(app_w.size_bytes == 128ULL * 1024ULL + 512ULL);
+
+    const struct { uint64_t blk; uint64_t cnt; } app_cases[] = {
+        {0, 1}, {7, 2}, {3, 13}, {0, 257}, {256, 1},
+    };
+    for (const auto &c : app_cases) {
+      std::vector<uint8_t> got(c.cnt * 512ULL, 0xCC);
+      auto vec_sink = [](void *ctx, uint64_t off, const uint8_t *src, size_t n) -> bool {
+        auto &v = *static_cast<std::vector<uint8_t> *>(ctx);
+        assert(off + n <= v.size());
+        memcpy(v.data() + off, src, n);
+        return true;
+      };
+      uint64_t transferred = 0;
+      const bool ok = t.readWindow512WithSink(app_w.abs_offset, app_w.size_bytes,
+                                              c.blk, c.cnt, vec_sink, &got, &transferred);
+      assert(ok && transferred == c.cnt * 512ULL);
+      const uint8_t *expected = hw.lun0_disk.data() + app_w.abs_offset + c.blk * 512ULL;
+      assert(memcmp(got.data(), expected, got.size()) == 0);
+    }
+    std::vector<uint8_t> dummy(1024);
+    auto noop = [](void *, uint64_t, const uint8_t *, size_t) -> bool { return true; };
+    assert(!t.readWindow512WithSink(app_w.abs_offset, app_w.size_bytes, 256, 2, noop, &dummy));
+    assert(!t.readWindow512WithSink(app_w.abs_offset, app_w.size_bytes, 257, 1, noop, &dummy));
+    assert(hw.smmu_writes == 0 && hw.lock_depth == 0);
+    printf("PASS macos-3win: SHNGROOT 3-window (OS+SystemOS+App) + 5 App slicing cases + OOB refused\n");
   } else if (strcmp(mode, "bad-manifest-sha") == 0) {
     assert(!r.gpt.manifest.valid && r.gpt.manifest.status == 3);
     printf("PASS bad-manifest-sha: rejected with status=3\n");

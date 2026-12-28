@@ -20,7 +20,7 @@ struct WindowCounters {
   volatile uint64_t errors;
 };
 
-constexpr unsigned kTrackedWindows = 2;  // 0 = SystemOS, 1 = OS
+constexpr unsigned kTrackedWindows = j716f_r41::kMaxRootWindows;  // 0 = SystemOS, 1 = OS, 2 = App
 WindowCounters g_win_stats[kTrackedWindows] = {};
 
 struct DescriptorSink {

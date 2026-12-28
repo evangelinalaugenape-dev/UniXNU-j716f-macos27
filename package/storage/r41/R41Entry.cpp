@@ -1009,13 +1009,13 @@ extern "C" {
 __attribute__((weak)) bool ml_static_mfree_prepare(vm_offset_t, vm_size_t) { return false; }
 extern void j716f_rtc_on_store_ready(void) __attribute__((weak_import));
 
-__attribute__((weak)) unsigned native_ufs_store_mode(void) {
+unsigned native_ufs_store_mode(void) {
   const unsigned pm = j716f_ram_store::persistMode();
   if (pm != 0) return pm;
   return j716f_ram_store::ramStoreEnabled() ? 2U : 0U;
 }
 
-__attribute__((weak)) int native_ufs_store_open(uint64_t blocks, uint64_t *first,
+int native_ufs_store_open(uint64_t blocks, uint64_t *first,
                                                 const char **why) {
   using namespace j716f_ram_store;
   const unsigned pm = persistMode();
@@ -1113,7 +1113,7 @@ static void recordStoreTiming(volatile uint64_t *ops, volatile uint64_t *ticks_a
                                                       false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
 }
 
-__attribute__((weak)) int native_ufs_store_read(uint64_t block, uint32_t count, void *dst) {
+int native_ufs_store_read(uint64_t block, uint32_t count, void *dst) {
   using namespace j716f_ram_store;
   if (g_ufs_open) {
     if (!dst || !count || block >= g_ufs_blocks || count > g_ufs_blocks - block) {
@@ -1155,7 +1155,7 @@ struct NativeUfsStoreRun {
   void *dst;
 };
 
-__attribute__((weak)) int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count) {
+int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count) {
   if (!runs || !count) return 0;
   for (uint32_t i = 0; i < count; ++i) {
     if (!native_ufs_store_read(runs[i].rel, runs[i].blocks, runs[i].dst)) {
@@ -1165,7 +1165,7 @@ __attribute__((weak)) int native_ufs_store_readv(const NativeUfsStoreRun *runs, 
   return 1;
 }
 
-__attribute__((weak)) int native_ufs_store_write(uint64_t block, uint32_t count, const void *src) {
+int native_ufs_store_write(uint64_t block, uint32_t count, const void *src) {
   using namespace j716f_ram_store;
   if (g_ufs_open) {
     if (!g_ufs_rw || !src || !count || block >= g_ufs_blocks || count > g_ufs_blocks - block) {
@@ -1247,7 +1247,7 @@ __attribute__((weak)) int native_ufs_store_write(uint64_t block, uint32_t count,
   return 1;
 }
 
-__attribute__((weak)) int native_ufs_store_write_cached(uint64_t block, uint32_t count,
+int native_ufs_store_write_cached(uint64_t block, uint32_t count,
                                                         const void *src) {
   using namespace j716f_ram_store;
   if (g_ufs_open) {
@@ -1266,7 +1266,7 @@ __attribute__((weak)) int native_ufs_store_write_cached(uint64_t block, uint32_t
   return native_ufs_store_write(block, count, src);
 }
 
-__attribute__((weak)) int native_ufs_store_sync(void) {
+int native_ufs_store_sync(void) {
   using namespace j716f_ram_store;
   if (g_ufs_open) {
     if (!g_ufs_rw) return 1;
@@ -1278,7 +1278,7 @@ __attribute__((weak)) int native_ufs_store_sync(void) {
   return g_open ? 1 : 0;
 }
 
-__attribute__((weak)) unsigned native_ufs_store_gpt_check(void) {
+unsigned native_ufs_store_gpt_check(void) {
   using namespace j716f_ram_store;
   if (persistMode() == 0) return 0;
   auto &tr = j716f_r41_kernel::transport;

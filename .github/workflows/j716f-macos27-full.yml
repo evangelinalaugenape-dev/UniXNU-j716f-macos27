@@ -137,6 +137,9 @@ jobs:
           DEVELOPER_DIR="$xcode" xcrun --sdk macosx --show-sdk-version || true
 
           brew install llvm lld cmake ninja mtools dtc
+          if [ "$STAGE" != "kernel-prelink" ]; then
+            brew install blacktop/tap/ipsw
+          fi
           if ! command -v unifdef >/dev/null 2>&1; then
             brew install unifdef
             echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
@@ -165,6 +168,7 @@ jobs:
           ./unixnu tree -D "$DEVICE" --os macos-27
 
       - name: Build macOS 27.3 SW-PAC kernel with full Mac17,11 prelink
+        if: ${{ inputs.stage == 'kernel-prelink' }}
         working-directory: unixnu
         run: |
           set -euo pipefail
@@ -252,6 +256,19 @@ jobs:
                   print(line)
           else:
               print(f"prelink.log missing: {prelink_log}")
+
+          extra_logs = [
+              base / "logs/firmware.log",
+              base / "logs/basetools.log",
+              base / "logs/runtime.log",
+              *sorted((base / "logs").glob("payload-*.log")),
+          ]
+          for log_path in extra_logs:
+              if log_path.is_file():
+                  lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                  print(f"--- {log_path.name} tail (last 80 of {len(lines)} lines) ---")
+                  for line in lines[-80:]:
+                      print(line)
           PY
 
       - name: Build uefi-j716f firmware (package + firmware)
@@ -270,6 +287,7 @@ jobs:
         run: |
           set -euo pipefail
           DEVICE="$GITHUB_WORKSPACE/device"
+          UEFI="$GITHUB_WORKSPACE/uefi-j716f"
           SEED_ID="${UNIXNU_UNIQUE_CHIP_ID:-}"
           if ! [[ "$SEED_ID" =~ ^[0-9a-fA-F]{8,16}$ ]]; then
             echo "::warning::UNIXNU_UNIQUE_CHIP_ID not set; using placeholder 0123456789abcdef (NOT for production hardware)."
@@ -288,15 +306,31 @@ jobs:
           fi
 
           # First-install seed + runtime boot_shims/owner-trust + rebind Data UUID into kernel & build payload.
-          ./unixnu build kernel payload -D "$DEVICE" --os macos-27 --init-data "${EXTRA_ARGS[@]}"
+          ./unixnu build kernel payload -D "$DEVICE" --os macos-27 --uefi "$UEFI" --init-data "${EXTRA_ARGS[@]}"
 
           python3 - <<'PY'
+          import json
+          import struct
           from pathlib import Path
+
+          kernel = Path("out/j716f/macos-27.3-26C5035r/j716f_macos27/kernel/kernel.macho")
+          assert kernel.is_file(), f"missing prelinked kernel: {kernel}"
+          data = kernel.read_bytes()
+          magic, cputype, _, filetype = struct.unpack_from("<IIII", data)
+          assert magic == 0xFEEDFACF, f"unexpected Mach-O magic: {magic:#x}"
+          assert cputype == 0x0100000C, f"unexpected cputype: {cputype:#x}"
+          record = json.loads(kernel.with_suffix(".json").read_text())
+          assert not record.get("prelink_skipped"), f"expected full prelink, got: {record}"
+          print(
+              f"PASS: prelinked macOS 27.3 kernel.macho ({len(data)} B, "
+              f"filetype={filetype}, sha256={record.get('candidate_sha256')})"
+          )
 
           payload = Path("out/j716f/macos-27.3-26C5035r/j716f_macos27/payload/payload.img")
           assert payload.is_file(), f"missing {payload}"
           print(f"PASS: macOS 27.3 payload.img ({payload.stat().st_size} B / {payload.stat().st_size >> 20} MiB)")
           PY
+          df -h "$GITHUB_WORKSPACE"
 
       - name: Optionally fetch stock DTB and assemble UNXNFAT1 boot.img (<= 96 MiB check)
         if: ${{ inputs.stage != 'kernel-prelink' && inputs.dtb_release_tag != '' }}

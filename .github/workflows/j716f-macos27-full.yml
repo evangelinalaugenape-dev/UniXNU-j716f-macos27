@@ -138,7 +138,7 @@ jobs:
 
           brew install llvm lld cmake ninja mtools dtc
           if [ "$STAGE" != "kernel-prelink" ]; then
-            brew install blacktop/tap/ipsw
+            brew install --formula blacktop/tap/ipsw
           fi
           if ! command -v unifdef >/dev/null 2>&1; then
             brew install unifdef
@@ -193,84 +193,6 @@ jobs:
           )
           PY
 
-      - name: Diagnose native kernel chained-fixup imports on failure
-        if: failure()
-        working-directory: unixnu
-        run: |
-          python3 - <<'PY'
-          import struct
-          from pathlib import Path
-
-          base = Path("out/j716f/macos-27.3-26C5035r/j716f_macos27")
-          kpath = base / "tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
-          if kpath.is_file():
-              data = kpath.read_bytes()
-              magic, _, _, _, ncmds, _, _, _ = struct.unpack_from("<8I", data, 0)
-              print(f"native kernel: {kpath} ({len(data)} B, magic={magic:#x}, ncmds={ncmds})")
-              off = 32
-              found = False
-              for _ in range(ncmds):
-                  cmd, cmdsize = struct.unpack_from("<II", data, off)
-                  if cmd == 0x80000034:  # LC_DYLD_CHAINED_FIXUPS
-                      found = True
-                      dataoff, datasize = struct.unpack_from("<II", data, off + 8)
-                      ver, starts_off, imports_off, syms_off, imports_cnt, imports_fmt, sym_fmt = struct.unpack_from("<7I", data, dataoff)
-                      print(f"LC_DYLD_CHAINED_FIXUPS: dataoff={dataoff:#x} datasize={datasize} ver={ver} imports_count={imports_cnt} imports_format={imports_fmt} symbol_format={sym_fmt}")
-                      stride = {1: 4, 2: 8, 3: 16}.get(imports_fmt, 0)
-                      syms_base = dataoff + syms_off
-                      imp_base = dataoff + imports_off
-                      for i in range(imports_cnt):
-                          if stride == 4:
-                              word, = struct.unpack_from("<I", data, imp_base + i * 4)
-                              lib_ord = word & 0xff
-                              weak_imp = (word >> 8) & 1
-                              name_off = (word >> 9) & 0x7fffff
-                          elif stride == 8:
-                              word, = struct.unpack_from("<I", data, imp_base + i * 8)
-                              lib_ord = word & 0xff
-                              weak_imp = (word >> 8) & 1
-                              name_off = (word >> 9) & 0x7fffff
-                          elif stride == 16:
-                              word, = struct.unpack_from("<Q", data, imp_base + i * 16)
-                              lib_ord = word & 0xffff
-                              weak_imp = (word >> 16) & 1
-                              name_off = (word >> 32) & 0xffffffff
-                          else:
-                              print(f"  import[{i}]: unknown format {imports_fmt}")
-                              continue
-                          end = data.find(b"\x00", syms_base + name_off)
-                          name = data[syms_base + name_off:end].decode("utf-8", "replace") if end >= 0 else "<unterminated>"
-                          print(f"  import[{i}]: {name} (lib={lib_ord}, weak={weak_imp})")
-                      break
-                  off += cmdsize
-              if not found:
-                  print("LC_DYLD_CHAINED_FIXUPS: not present")
-          else:
-              print(f"native kernel missing: {kpath}")
-
-          prelink_log = base / "logs/prelink.log"
-          if prelink_log.is_file():
-              lines = prelink_log.read_text(encoding="utf-8", errors="replace").splitlines()
-              print(f"--- prelink.log tail (last 80 of {len(lines)} lines) ---")
-              for line in lines[-80:]:
-                  print(line)
-          else:
-              print(f"prelink.log missing: {prelink_log}")
-
-          extra_logs = [
-              base / "logs/firmware.log",
-              base / "logs/basetools.log",
-              base / "logs/runtime.log",
-              *sorted((base / "logs").glob("payload-*.log")),
-          ]
-          for log_path in extra_logs:
-              if log_path.is_file():
-                  lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-                  print(f"--- {log_path.name} tail (last 80 of {len(lines)} lines) ---")
-                  for line in lines[-80:]:
-                      print(line)
-          PY
-
       - name: Build uefi-j716f firmware (package + firmware)
         if: ${{ inputs.stage != 'kernel-prelink' }}
         working-directory: unixnu
@@ -288,9 +210,13 @@ jobs:
           set -euo pipefail
           DEVICE="$GITHUB_WORKSPACE/device"
           UEFI="$GITHUB_WORKSPACE/uefi-j716f"
-          SEED_ID="${UNIXNU_UNIQUE_CHIP_ID:-}"
-          if ! [[ "$SEED_ID" =~ ^[0-9a-fA-F]{8,16}$ ]]; then
-            echo "::warning::UNIXNU_UNIQUE_CHIP_ID not set; using placeholder 0123456789abcdef (NOT for production hardware)."
+          SEED_ID="$(printf '%s' "${UNIXNU_UNIQUE_CHIP_ID:-}" | tr -d '[:space:]')"
+          SEED_ID="${SEED_ID#0x}"
+          SEED_ID="${SEED_ID#0X}"
+          if [[ "$SEED_ID" =~ ^[0-9a-fA-F]{8,16}$ ]]; then
+            echo "UNIXNU_UNIQUE_CHIP_ID: valid (${#SEED_ID} hex chars)"
+          else
+            echo "::warning::UNIXNU_UNIQUE_CHIP_ID missing or invalid format (len=${#SEED_ID}; expected 8-16 hex chars 0-9/a-f); using placeholder 0123456789abcdef (NOT for production hardware)."
             SEED_ID="0123456789abcdef"
           fi
           export UNIXNU_UNIQUE_CHIP_ID="$SEED_ID"
@@ -306,7 +232,7 @@ jobs:
           fi
 
           # First-install seed + runtime boot_shims/owner-trust + rebind Data UUID into kernel & build payload.
-          ./unixnu build kernel payload -D "$DEVICE" --os macos-27 --uefi "$UEFI" --init-data "${EXTRA_ARGS[@]}"
+          ./unixnu build kernel payload -D "$DEVICE" --os macos-27 --uefi "$UEFI" --init-data ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
           python3 - <<'PY'
           import json
@@ -392,6 +318,84 @@ jobs:
           set -euo pipefail
           DEVICE="$GITHUB_WORKSPACE/device"
           ./unixnu build userdata -D "$DEVICE" --os macos-27 --dry-run
+
+      - name: Diagnose native kernel chained-fixup imports on failure
+        if: failure()
+        working-directory: unixnu
+        run: |
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+
+          base = Path("out/j716f/macos-27.3-26C5035r/j716f_macos27")
+          kpath = base / "tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+          if kpath.is_file():
+              data = kpath.read_bytes()
+              magic, _, _, _, ncmds, _, _, _ = struct.unpack_from("<8I", data, 0)
+              print(f"native kernel: {kpath} ({len(data)} B, magic={magic:#x}, ncmds={ncmds})")
+              off = 32
+              found = False
+              for _ in range(ncmds):
+                  cmd, cmdsize = struct.unpack_from("<II", data, off)
+                  if cmd == 0x80000034:  # LC_DYLD_CHAINED_FIXUPS
+                      found = True
+                      dataoff, datasize = struct.unpack_from("<II", data, off + 8)
+                      ver, starts_off, imports_off, syms_off, imports_cnt, imports_fmt, sym_fmt = struct.unpack_from("<7I", data, dataoff)
+                      print(f"LC_DYLD_CHAINED_FIXUPS: dataoff={dataoff:#x} datasize={datasize} ver={ver} imports_count={imports_cnt} imports_format={imports_fmt} symbol_format={sym_fmt}")
+                      stride = {1: 4, 2: 8, 3: 16}.get(imports_fmt, 0)
+                      syms_base = dataoff + syms_off
+                      imp_base = dataoff + imports_off
+                      for i in range(imports_cnt):
+                          if stride == 4:
+                              word, = struct.unpack_from("<I", data, imp_base + i * 4)
+                              lib_ord = word & 0xff
+                              weak_imp = (word >> 8) & 1
+                              name_off = (word >> 9) & 0x7fffff
+                          elif stride == 8:
+                              word, = struct.unpack_from("<I", data, imp_base + i * 8)
+                              lib_ord = word & 0xff
+                              weak_imp = (word >> 8) & 1
+                              name_off = (word >> 9) & 0x7fffff
+                          elif stride == 16:
+                              word, = struct.unpack_from("<Q", data, imp_base + i * 16)
+                              lib_ord = word & 0xffff
+                              weak_imp = (word >> 16) & 1
+                              name_off = (word >> 32) & 0xffffffff
+                          else:
+                              print(f"  import[{i}]: unknown format {imports_fmt}")
+                              continue
+                          end = data.find(b"\x00", syms_base + name_off)
+                          name = data[syms_base + name_off:end].decode("utf-8", "replace") if end >= 0 else "<unterminated>"
+                          print(f"  import[{i}]: {name} (lib={lib_ord}, weak={weak_imp})")
+                      break
+                  off += cmdsize
+              if not found:
+                  print("LC_DYLD_CHAINED_FIXUPS: not present")
+          else:
+              print(f"native kernel missing: {kpath}")
+
+          prelink_log = base / "logs/prelink.log"
+          if prelink_log.is_file():
+              lines = prelink_log.read_text(encoding="utf-8", errors="replace").splitlines()
+              print(f"--- prelink.log tail (last 80 of {len(lines)} lines) ---")
+              for line in lines[-80:]:
+                  print(line)
+          else:
+              print(f"prelink.log missing: {prelink_log}")
+
+          extra_logs = [
+              base / "logs/firmware.log",
+              base / "logs/basetools.log",
+              base / "logs/runtime.log",
+              *sorted((base / "logs").glob("payload-*.log")),
+          ]
+          for log_path in extra_logs:
+              if log_path.is_file():
+                  lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                  print(f"--- {log_path.name} tail (last 80 of {len(lines)} lines) ---")
+                  for line in lines[-80:]:
+                      print(line)
+          PY
 
       - name: Upload macOS 27.3 build artifacts and logs
         if: always()

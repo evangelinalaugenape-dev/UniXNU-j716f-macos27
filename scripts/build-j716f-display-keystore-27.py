@@ -525,6 +525,10 @@ void native_gpu_trace_record(uint32_t, uint32_t, const uint64_t *, uint32_t) {{}
 int native_aks_per_user_not_found(void) {{ return {1 if is_macos else 0}; }}
 int native_aks_soft_screen_lock(void) {{ return 0; }}
 void native_aks_call_detail(uint32_t, uint32_t, uint64_t, int32_t) {{}}
+
+// Strong fallbacks for optional board/XNU hooks on minimal M0 arm64e static kernel links.
+void j716f_rtc_on_store_ready(void) {{}}
+void native_exit_trace(int, const char *, int) {{}}
 }}
 {planar_block}''', encoding='utf-8')
 

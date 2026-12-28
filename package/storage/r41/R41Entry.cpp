@@ -1149,6 +1149,22 @@ __attribute__((weak)) int native_ufs_store_read(uint64_t block, uint32_t count, 
   return 1;
 }
 
+struct NativeUfsStoreRun {
+  uint64_t rel;
+  uint32_t blocks;
+  void *dst;
+};
+
+__attribute__((weak)) int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count) {
+  if (!runs || !count) return 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (!native_ufs_store_read(runs[i].rel, runs[i].blocks, runs[i].dst)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 __attribute__((weak)) int native_ufs_store_write(uint64_t block, uint32_t count, const void *src) {
   using namespace j716f_ram_store;
   if (g_ufs_open) {

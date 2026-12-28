@@ -1,0 +1,257 @@
+name: J716F macOS 27.3 Userdata Cloud Build
+
+# Builds the deterministic SHNGROOT userdata-root.img for Lenovo Xiaoxin Pad Pro 2021
+# (TB-J716F, 128 GB UFS, 108.26 GiB userdata) targeting macOS 27.3 (26C5035r, Mac17,11)
+# using native macOS /usr/bin/aea + hdiutil, compresses with zstd into <= 1.9 GiB split
+# chunks, verifies the decompressed SHA-256 against userdata-root.json, and publishes the
+# chunks to a Private GitHub Release in this fork.
+#
+# userdata-root.img contains only unchanged stock Apple OS / SystemOS / App raw disk
+# windows behind the SHNGROOT manifest and is independent of UNIXNU_UNIQUE_CHIP_ID,
+# data.dbr, and kernel.macho — build once and reuse across all future boot.img updates.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner (macos-26 recommended for fast AEA + 90+ GiB free disk)"
+        required: true
+        default: "macos-26"
+        type: choice
+        options:
+          - macos-26
+          - macos-15-intel
+          - macos-15
+      release_tag:
+        description: "Private Release tag in this repo to publish zstd-split userdata-root.img parts"
+        required: true
+        default: "j716f-macos27-userdata-26C5035r"
+        type: string
+      part_size_mb:
+        description: "Split chunk size in MiB (must stay under GitHub's 2048 MiB asset cap)"
+        required: false
+        default: "1800"
+        type: string
+      zstd_level:
+        description: "zstd compression level (1-9; 3 is fast multi-threaded)"
+        required: false
+        default: "3"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: j716f-macos27-userdata-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  UNIXNU_IPSW_JOBS: 16
+
+jobs:
+  build-userdata:
+    name: Build TB-J716F macOS 27.3 userdata-root.img
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      PART_SIZE_MB: ${{ inputs.part_size_mb }}
+      ZSTD_LEVEL: ${{ inputs.zstd_level }}
+    steps:
+      - name: Checkout UniXNU-j716f device repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: device
+          persist-credentials: false
+
+      - name: Checkout upstream UniXNU
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: UniXNU/UniXNU
+          ref: main
+          path: unixnu
+          submodules: false
+          persist-credentials: false
+
+      - name: Install host tools (ipsw, zstd, gh) and check disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Host: $(sw_vers -productVersion) $(uname -m)"
+          brew install --formula blacktop/tap/ipsw zstd
+          if ! command -v gh >/dev/null 2>&1; then
+            brew install gh
+          fi
+          which aea hdiutil ipsw zstd gh split
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Build and verify macOS 27.3 SHNGROOT userdata-root.img
+        working-directory: unixnu
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEVICE="$GITHUB_WORKSPACE/device"
+          ./unixnu defconfig j716f_macos27_defconfig -D "$DEVICE" --os macos-27
+          ./unixnu build userdata -D "$DEVICE" --os macos-27
+
+          python3 - <<'PY'
+          import json
+          import struct
+          import tomllib
+          from pathlib import Path
+
+          out_dir = Path("out/j716f/macos-27.3-26C5035r/j716f_macos27/userdata")
+          img = out_dir / "userdata-root.img"
+          rep = out_dir / "userdata-root.json"
+          assert img.is_file(), f"missing {img}"
+          assert rep.is_file(), f"missing {rep}"
+
+          data = json.loads(rep.read_text())
+          size = img.stat().st_size
+          assert size == data["image_bytes"], f"size mismatch: {size} vs {data['image_bytes']}"
+          assert size <= data["userdata_bytes"], f"image exceeds userdata capacity: {size} > {data['userdata_bytes']}"
+
+          with img.open("rb") as f:
+              hdr = f.read(4096)
+          assert hdr[:8] == b"SHNGROOT", f"bad SHNGROOT magic: {hdr[:8]!r}"
+          version, count, total = struct.unpack_from("<IIQ", hdr, 8)
+          assert version in (1, 2) and count >= 3 and total == size, (version, count, total, size)
+
+          profile = tomllib.loads(Path("profiles/os/macos-27.3-26C5035r/profile.toml").read_text())
+          root_pins = profile["root"]
+          wins = {w["name"]: w for w in data["windows"]}
+          for name, pin_key in [
+              ("OS", "os_image_sha256"),
+              ("SystemOS", "systemos_image_sha256"),
+              ("App", "app_image_sha256"),
+          ]:
+              assert name in wins, f"missing window {name} in {list(wins)}"
+              expected = root_pins.get(pin_key)
+              if expected:
+                  assert wins[name]["sha256"] == expected, (
+                      f"{name} sha256 mismatch: {wins[name]['sha256']} != {expected}"
+                  )
+              print(f"PASS window {name}: {wins[name]['size']} B @ {wins[name]['offset']:#x} sha256={wins[name]['sha256']}")
+
+          print(
+              f"PASS userdata-root.img: {size} B ({size / (1 << 30):.2f} GiB) / "
+              f"{data['userdata_bytes'] / (1 << 30):.2f} GiB userdata, "
+              f"image_sha256={data['image_sha256']}"
+          )
+          PY
+
+          # Reclaim ~26 GiB of IPSW AEA + decrypted DMG cache before zstd splitting.
+          rm -rf out/ipsw
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Stream-compress, split, and verify userdata-root.img
+        shell: bash
+        run: |
+          set -euo pipefail
+          UD_DIR="$GITHUB_WORKSPACE/unixnu/out/j716f/macos-27.3-26C5035r/j716f_macos27/userdata"
+          IMG="$UD_DIR/userdata-root.img"
+          REP="$UD_DIR/userdata-root.json"
+          OUT="$RUNNER_TEMP/userdata-release"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+
+          if ! [[ "$PART_SIZE_MB" =~ ^[0-9]+$ ]] || [ "$PART_SIZE_MB" -lt 100 ] || [ "$PART_SIZE_MB" -gt 1950 ]; then
+            echo "Invalid part_size_mb=$PART_SIZE_MB (must be 100..1950)" >&2
+            exit 1
+          fi
+          if ! [[ "$ZSTD_LEVEL" =~ ^[1-9]$ ]]; then
+            echo "Invalid zstd_level=$ZSTD_LEVEL (must be 1..9)" >&2
+            exit 1
+          fi
+
+          cp "$REP" "$OUT/userdata-root.json"
+          echo "Compressing $IMG with zstd -T0 -$ZSTD_LEVEL and splitting into ${PART_SIZE_MB}m chunks..."
+          zstd -T0 -"$ZSTD_LEVEL" --stdout "$IMG" | split -b "${PART_SIZE_MB}m" -a 3 - "$OUT/userdata-root.img.zst.part-"
+
+          # Remove uncompressed raw image once split archive is written to maximize free disk.
+          rm -f "$IMG"
+          df -h "$GITHUB_WORKSPACE"
+
+          EXPECTED_SHA="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["image_sha256"])' "$OUT/userdata-root.json")"
+          echo "Verifying split zstd stream SHA-256 against userdata-root.json ($EXPECTED_SHA)..."
+          ACTUAL_SHA="$(cat "$OUT"/userdata-root.img.zst.part-* | zstd -dc | shasum -a 256 | awk '{print $1}')"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "ERROR: stream SHA-256 mismatch: actual=$ACTUAL_SHA expected=$EXPECTED_SHA" >&2
+            exit 1
+          fi
+          echo "PASS: verified zstd split stream matches raw image_sha256=$ACTUAL_SHA"
+
+          (
+            cd "$OUT"
+            shasum -a 256 userdata-root.json userdata-root.img.zst.part-* > SHA256SUMS.txt
+            ls -lh
+            cat SHA256SUMS.txt
+          )
+
+      - name: Publish split userdata-root.img to Private Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/userdata-release"
+          IS_PRIVATE="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.private')"
+          if [ "$IS_PRIVATE" != "true" ]; then
+            echo "ERROR: Refusing to publish Apple IPSW-derived userdata-root.img to a public repository." >&2
+            exit 1
+          fi
+
+          NOTES_FILE="$OUT/RELEASE_NOTES.md"
+          python3 - "$OUT/userdata-root.json" "$OUT/SHA256SUMS.txt" "$NOTES_FILE" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          meta = json.loads(Path(sys.argv[1]).read_text())
+          sums = Path(sys.argv[2]).read_text().strip()
+          lines = [
+              "# TB-J716F macOS 27.3 (26C5035r) `userdata-root.img`",
+              "",
+              f"- Raw size: `{meta['image_bytes']}` bytes ({meta['image_bytes'] / (1 << 30):.2f} GiB)",
+              f"- Raw SHA-256: `{meta['image_sha256']}`",
+              f"- Manifest SHA-256: `{meta['manifest_sha256']}`",
+              "",
+              "## Windows",
+          ]
+          for w in meta["windows"]:
+              lines.append(f"- `{w['name']}`: `{w['size']}` B @ `{w['offset']:#x}` (`{w['sha256']}`)")
+          lines += ["", "## Split Archive SHA-256", "```text", sums, "```", ""]
+          Path(sys.argv[3]).write_text("\n".join(lines))
+          PY
+
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Updating existing release $RELEASE_TAG (clearing stale assets first)..."
+            for asset in $(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
+              gh release delete-asset "$RELEASE_TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes
+            done
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "TB-J716F macOS 27.3 (26C5035r) userdata-root.img" \
+              --notes-file "$NOTES_FILE"
+            gh release upload "$RELEASE_TAG" "$OUT"/userdata-root.json "$OUT"/SHA256SUMS.txt "$OUT"/userdata-root.img.zst.part-* \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            echo "Creating new release $RELEASE_TAG..."
+            gh release create "$RELEASE_TAG" "$OUT"/userdata-root.json "$OUT"/SHA256SUMS.txt "$OUT"/userdata-root.img.zst.part-* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "TB-J716F macOS 27.3 (26C5035r) userdata-root.img" \
+              --notes-file "$NOTES_FILE"
+          fi
+
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"
+
+      - name: Upload userdata manifest and checksums artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: j716f-macos27-userdata-manifest
+          retention-days: 30
+          path: |
+            ${{ runner.temp }}/userdata-release/userdata-root.json
+            ${{ runner.temp }}/userdata-release/SHA256SUMS.txt

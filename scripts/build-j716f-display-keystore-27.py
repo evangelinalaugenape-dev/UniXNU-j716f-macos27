@@ -512,7 +512,7 @@ bool native_dpu_ubwc_companion_matches(uint64_t, const IOMemoryDescriptor *, boo
 IOReturn qcom_dsi_backlight_set_level(int32_t) {{ return kIOReturnUnsupported; }}
 IOReturn sheng_backlight_set_level(int32_t) {{ return kIOReturnUnsupported; }}
 IOReturn qcom_dsi_backlight_set_nits(int32_t) {{ return kIOReturnUnsupported; }}
-volatile uint32_t sheng_system_sleeping = 0;
+// sheng_system_sleeping is defined strongly in package/swpac/J716fSwPacSupport.cpp.
 void sheng_display_standby_notify(bool) {{}}
 bool sheng_display_standby_mmio_ready(void) {{ return true; }}
 bool sheng_display_standby_wait_awake(void) {{ return true; }}

@@ -1,7 +1,7 @@
 # UniXNU-j716f
 
 Official UniXNU Format 2 device repository for the **Lenovo Xiaoxin Pad Pro 2021
-(`TB-J716F`, Snapdragon 870 / SM8250-AC)** targeting **iPadOS 17.7.11 (`21H461`)**.
+(`TB-J716F`, Snapdragon 870 / SM8250-AC)** targeting **MacOS27**.
 
 Companion repositories:
 - Core build system & drivers: [UniXNU/UniXNU](https://github.com/UniXNU/UniXNU)

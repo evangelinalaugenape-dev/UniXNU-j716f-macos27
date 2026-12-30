@@ -22,6 +22,7 @@ paths = [
   "scripts/prepare-arm64e-rootfs.py",
   "scripts/test-rewrite-arm64e-pac.py",
   "scripts/test-prepare-arm64e-rootfs.py",
+  "scripts/build-j716f-macos-runtime.py",
   "socs/sm8250/soc.toml",
   "socs/sm8250/configs/**",
   "socs/sm8250/patches/**",
@@ -104,6 +105,7 @@ findings = [
   "Added patches/xnu-12377/24-kernel-stack-shift.patch (ported from UniXNU-sheng osfmk/kern/stack.c) to ipados27-series and macos27-series to align 4 KiB guarded kernel stacks and export unixnu_kernel_stack_shift for XnuPrelink 24A446/26C5035r AMFI _CEElementIterate binding; j716f-macos27-full.yml linked the full arm64e SW-PAC XNU-12377 kernel on macos-26.",
   "Promoted the 8 native_ufs_store_* definitions in package/storage/r41/R41Entry.cpp from __attribute__((weak)) to strong definitions so Apple ld -fixup_chains emits zero DYLD_CHAINED_IMPORT entries for NativeRamBlock.cpp's &native_ufs_store_* __auth_ptr references during arm64e XnuPrelink, and added a failure-only chained-fixup import diagnostic step to .github/workflows/j716f-macos27-full.yml.",
   "Hardened macOS 27.3 pre-flash config in board.toml (M1-B): enabled persistent_data=true (dropping /chosen/ephemeral-storage), enabled owned_memory_excluded_ranges=64 so DarwinBoot uses AllocateSpan() across uefi-j716f High RAM, raised owned_memory_outside_ranges to 64, replaced iPadOS -apfs_shared_datavolume with wdt=-1, and added R41 ASan/UBSan + storage ABI/UUID + payload ADT verification checks to .github/workflows/j716f-macos27-full.yml and j716f-ci.yml.",
+  "Wired scripts/build-j716f-macos-runtime.py as the macOS 27.3 (26C5035r) runtime wrapper (tool = device:scripts/build-j716f-macos-runtime.py) with lite_ui = true, reducing transparency, motion, and animations for the CPU GOP scanout + 6 GiB RAM target (opt-out via /private/var/db/.j716f-full-fx); j716f-macos27-full.yml and j716f-ci.yml now run its --self-test and assert runtime/j716f-lite-ui.json (enabled=true) plus the NGPUADD2 runtime/j716f-lite-ui-addon.bin containing universalaccess reduceTransparency and org.unixnu.j716f-lite-ui LaunchAgent entries.",
 ]
 completion = [
   "Official ./unixnu defconfig, status, tree, package, firmware, kernel, payload, and bootimg succeed cleanly from this single Format 2 repository against unmodified upstream UniXNU/UniXNU.",

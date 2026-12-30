@@ -92,6 +92,7 @@ jobs:
           print('Python syntax checks passed')
           PY
           python3 device/scripts/build-j716f-display-keystore-27.py --self-test --unixnu unixnu
+          python3 device/scripts/build-j716f-macos-runtime.py --self-test --unixnu unixnu
           python3 device/scripts/test-rewrite-arm64e-pac.py
           python3 device/scripts/test-prepare-arm64e-rootfs.py
           PYTHONPATH="$PWD/device/scripts/ci" python3 -m unittest discover -s device/scripts/ci -p 'test_*.py' -v
@@ -340,6 +341,10 @@ jobs:
           assert len(cmdline) < 1000, f'kernel_args too long: {len(cmdline)}'
           install = board['payload']['install']
           assert install['confirm'] and len(install['confirm_titles']) == len(install['confirm_args'])
+          macos_runtime = board['os_overrides']['macos-27.3-26C5035r']['payload']['runtime']
+          assert macos_runtime['tool'] == 'device:scripts/build-j716f-macos-runtime.py', macos_runtime
+          assert macos_runtime['lite_ui'] is True, macos_runtime
+          print('Verified macOS 27.3 payload.runtime tool=device:scripts/build-j716f-macos-runtime.py with lite_ui enabled')
           print(f'Verified zero-patch upstream compatibility (bootimg header v0) and payload cmdline ({len(cmdline)} bytes)')
           PY
           ln -sfn "$PWD/unixnu" "$PWD/UniXNU"

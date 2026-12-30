@@ -153,6 +153,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 device/scripts/build-j716f-display-keystore-27.py --self-test --unixnu unixnu
+          python3 device/scripts/build-j716f-macos-runtime.py --self-test --unixnu unixnu
           python3 device/scripts/test-rewrite-arm64e-pac.py
           python3 device/scripts/test-prepare-arm64e-rootfs.py
 
@@ -312,6 +313,23 @@ jobs:
               assert required in adt_bytes, f"payload ADT missing {required!r}"
           assert b"ephemeral-storage\x00" not in adt_bytes, "payload ADT must not contain ephemeral-storage"
           print(f"PASS: payload kernel.macho.adt ({len(adt_bytes)} B): AllocateSpan excluded/outside + persistent Data verified")
+
+          runtime_dir = Path("out/j716f/macos-27.3-26C5035r/j716f_macos27/runtime")
+          lite_ui_record = runtime_dir / "j716f-lite-ui.json"
+          assert lite_ui_record.is_file(), f"missing {lite_ui_record}"
+          lite_ui = json.loads(lite_ui_record.read_text())
+          assert lite_ui.get("enabled") is True, f"expected lite UI enabled, got: {lite_ui}"
+
+          lite_ui_addon = runtime_dir / "j716f-lite-ui-addon.bin"
+          assert lite_ui_addon.is_file(), f"missing {lite_ui_addon}"
+          addon_bytes = lite_ui_addon.read_bytes()
+          assert addon_bytes[:8] == b"NGPUADD2", f"unexpected lite-UI addon magic: {addon_bytes[:8]!r}"
+          for required in (
+              b"Library/Preferences/com.apple.universalaccess.plist",
+              b"Library/LaunchAgents/org.unixnu.j716f-lite-ui.plist",
+          ):
+              assert required in addon_bytes, f"j716f-lite-ui-addon.bin missing {required!r}"
+          print("PASS: j716f-lite-ui-addon.bin verified (reduceTransparency + org.unixnu.j716f-lite-ui)")
           PY
           df -h "$GITHUB_WORKSPACE"
 

@@ -447,7 +447,11 @@ vmm-present = 1
 "has-round-cornered-mac-display" = 0
 
 [os_overrides."macos-27.3-26C5035r".payload.runtime]
-tool = "scripts/build-boot-runtime.py"
+tool = "device:scripts/build-j716f-macos-runtime.py"
+# lite_ui reduces transparency, motion, and animations: this profile scans out
+# through the CPU GOP on 6 GiB RAM and cannot sustain the full compositor effects.
+# Opt out on device with /private/var/db/.j716f-full-fx.
+lite_ui = true
 target = "macos27"
 build = "26C5035r"
 # M0/M1 CPU GOP bring-up: omit Adreno740 GPU plugin build while still staging
